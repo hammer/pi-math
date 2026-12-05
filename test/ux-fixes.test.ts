@@ -1,19 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { discoverAndLoadExtensions, ModelRegistry, ModelRuntime, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PiWorker } from "../src/adapter.ts";
-import { alignNode, buildCollaborationCard, extractReviewCone, formatReviewCone, renderBlueprint } from "../src/audit.ts";
-import { addHumanObjection, collectAllObjections, disposeObjection, editSection, sectionBaseHash } from "../src/coauthor.ts";
+import { PiWorker, selectedParentModel } from "../src/adapter.ts";
+import { alignNode, buildCollaborationCard, extractReviewCone, formatReviewCone, renderBlueprint, renderCollaborationCardMarkdown } from "../src/audit.ts";
+import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, sectionBaseHash, steerSection } from "../src/coauthor.ts";
 import { formatShow, latex, markdown, summary } from "../src/export.ts";
 import { formatExpr, n, op, v } from "../src/expressions.ts";
 import { emptyProgress } from "../src/graph.ts";
 import { Broker, type Worker } from "../src/inference.ts";
-import { newResearch, ProofEngine } from "../src/proof.ts";
+import { doctor, doctorMessage } from "../src/onboarding.ts";
+import { presetMenu } from "../src/presets.ts";
+import { amend, newResearch, ProofEngine, reexplore } from "../src/proof.ts";
 import { ConfigSchema, formatZodError, PlanSchema, resolveIdPrefix, SectionSchema, type Bundle, type ResearchState, type Section } from "../src/schema.ts";
 import { ObjectStore, type BranchEntry } from "../src/store.ts";
 import { emptyReuse, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, slugifyTheoryId, TheoryEntrySchema, unpinTheoryEntry } from "../src/theory.ts";
@@ -403,6 +405,241 @@ test("real Pi extension persists defaults, warns on unflushed sessions, recovers
         assert.match(help, /\/math sessions \| restore/);
         assert.match(help, /promote-def/);
         assert.match(help, /profile single/);
+        assert.match(help, /discover \[run\|policy/);
+    }
+    finally {
+        await h.cleanup();
+    }
+});
+
+test("reexplore passes human guidance to next explore worker, clears rejected strategy, and amend logs a single decision", async () => {
+    const state = newResearch("Prove Euler Line", [], { widths: [1] });
+    state.strategy = {
+        id: "st-1",
+        value: {
+            target: state.problem, mechanism: "Coordinate bash", hypotheses: [], lemmas: [],
+            bottleneck: "Messy", gateway: { test: "t", ifPass: "p", ifFail: "f" },
+            alternatives: [], obligations: [], evidence: [],
+        },
+        objections: [{ id: "strat-obj-1", source: "c1", claim: "Keep equilateral check", reason: "Must handle O=G=H", severity: "minor", scope: "artifact", sections: [] }],
+        reviews: [],
+        parents: [],
+    };
+    reexplore(state, "Use homothety h(G, -1/2) instead of coordinates");
+    assert.equal(state.strategy, null);
+    assert.equal(state.phase, "explore");
+
+    let sawGuidance = false, sawPrevObj = false;
+    const worker: Worker = {
+        async complete(req) {
+            const input = JSON.parse(req.prompt);
+            if (req.role === "explore/generate") {
+                sawGuidance = Array.isArray(input.task.humanGuidance) && input.task.humanGuidance.some((g: { reason: string }) => g.reason.includes("homothety h(G, -1/2)"));
+                return { text: JSON.stringify({ target: state.problem, mechanism: "Homothety h(G, -1/2)", hypotheses: [], lemmas: [], bottleneck: "None", gateway: { test: "t", ifPass: "p", ifFail: "f" }, alternatives: [], obligations: [], evidence: [] }) };
+            }
+            if (req.role === "explore/critic") {
+                sawPrevObj = Array.isArray(input.inheritedObjections) && input.inheritedObjections.some((o: { id: string }) => o.id === "strat-obj-1");
+                return { text: JSON.stringify({ verdict: "accept", summary: "ok", issues: [], resolved: [] }) };
+            }
+            if (req.role === "curator") return { text: '{"entries":[]}' };
+            throw new Error(`Unexpected ${req.role}`);
+        },
+    };
+    await new ProofEngine(state, new StageRunner(new Broker(worker, state.config), state.config)).step();
+    assert.equal(sawGuidance, true);
+    assert.equal(sawPrevObj, true);
+
+    // Amend on fresh state does not create duplicate reexplore+amend entries or an empty round-0 archive.
+    const fresh = newResearch("Typo theorem", [], { widths: [1] });
+    amend(fresh, "Exact theorem", "Fix typo");
+    assert.equal(fresh.archives.length, 0);
+    assert.equal(fresh.decisions.length, 1);
+    assert.equal(fresh.decisions[0]!.kind, "amend");
+    assert.match(fresh.decisions[0]!.reason, /Fix typo/);
+});
+
+test("StageRunner deduplicates identical critic objections across retry attempts", async () => {
+    const cfg = ConfigSchema.parse({ widths: [1] });
+    const worker: Worker = {
+        async complete(req) {
+            if (req.role === "section/generate")
+                return { text: JSON.stringify({ body: "Draft", claimedResult: "Claim", status: "complete", assumptions: [], usedDependencies: [], gaps: [] }) };
+            return {
+                text: JSON.stringify({
+                    verdict: "revise",
+                    summary: "Missing parallelism step",
+                    issues: [{ claim: "Missing parallelism justification", reason: "Explain why homothety preserves parallelism.", severity: "major", scope: "section", sections: ["e2"] }],
+                    resolved: [],
+                }),
+            };
+        },
+    };
+    const runner = new StageRunner(new Broker(worker, cfg), cfg);
+    const attempt1 = await runner.run("section", "Prove", {}, SectionSchema);
+    assert.equal(attempt1.objections.length, 1);
+    const attempt2 = await runner.run("section", "Prove", {}, SectionSchema, { inheritedObjections: attempt1.objections });
+    assert.equal(attempt2.objections.length, 1);
+    assert.equal(attempt2.objections[0]!.id, attempt1.objections[0]!.id);
+});
+
+test("unknown/unknown placeholder model is rejected and doctor groups identical role errors", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-math-unknown-"));
+    try {
+        const runtime = await ModelRuntime.create({ modelsPath: join(dir, "models.json"), authPath: join(dir, "auth.json"), modelsStorePath: join(dir, "store.json"), allowModelNetwork: false });
+        const registry = new ModelRegistry(runtime);
+        const placeholderCtx = { model: { provider: "unknown", id: "unknown", baseUrl: "" } as any, modelRegistry: registry, scopedModels: [] };
+        assert.equal(selectedParentModel(placeholderCtx), null);
+        const report = doctor(placeholderCtx, ConfigSchema.parse({}));
+        assert.equal(report.ok, false);
+        assert.equal(report.parent, null);
+        const errChecks = report.checks.filter(c => c.level === "error");
+        assert.equal(errChecks.length, 1, `Expected 1 grouped error check, got ${errChecks.length}`);
+        assert.match(errChecks[0]!.message, /All \d+ worker roles:/);
+        const msg = doctorMessage(report);
+        assert.match(msg, /Parent Pi model: none selected/);
+        assert.match(msg, /\(none configured\)/);
+        const menu = presetMenu(null);
+        assert.match(menu, /current-model — Active Pi model \(none selected/);
+        assert.ok(menu.indexOf("current-model") < menu.indexOf("Preview: /math setup"));
+    }
+    finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("disputed review-cone nodes surface counts, block /math accept, and promote upgrades proposed -> human-reviewed", async () => {
+    const h = await extHarness();
+    try {
+        const store = new ObjectStore(h.cwd);
+        const w = emptyWorkbench();
+        w.proof = diamondState();
+        const entry = TheoryEntrySchema.parse({
+            version: 1, id: "thales-diameter-lemma", kind: "lemma", title: "Thales Criterion",
+            statement: "D lies on circle XY iff DX perp DY.", hypotheses: ["X != Y"],
+            witnesses: [{ label: "w", detail: "d" }], nonExamples: [{ label: "n", violatedAxiom: "v", detail: "d" }],
+            instantiations: [], evidenceClass: "proposed", status: "candidate", derivedFrom: [], dependsOn: [],
+            sources: ["human:test"], caveats: [], reuse: emptyReuse(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        });
+        await putTheoryEntry(store, w, entry);
+        const promoted = await promoteTheoryEntry(store, w, "thales", "Human verified Thales");
+        assert.equal(promoted.entry.evidenceClass, "human-reviewed");
+        await pinTheoryEntry(store, w, "thales", 12);
+        const coneBefore = extractReviewCone(w, [promoted.entry]);
+        const suppressedLemma = coneBefore.suppressedNodes.find(n => n.id === `theory.${entry.id}`);
+        assert.ok(suppressedLemma, "Human-reviewed active lemma with no risk flags should be suppressed from coneNodes");
+        assert.deepEqual(suppressedLemma.riskFlags, []);
+
+        // Save workbench into branch and test disputed acceptance guard + unpin canonical ID output.
+        const key = await store.put(w);
+        h.setBranch([{ type: "custom", customType: "pi-math/workbench-v2", data: { version: 2, hash: key } }]);
+        await h.emit("session_start");
+
+        await h.command("audit dispute target Suspicious degenerate case");
+        assert.match(h.messages.at(-1)!, /Disputed: 1/);
+        await h.command("status");
+        assert.match(h.messages.at(-1)!, /1 disputed/);
+
+        const card = renderCollaborationCardMarkdown(buildCollaborationCard(w, [promoted.entry], extractReviewCone(w, [promoted.entry])));
+        assert.match(card, /disputed/);
+
+        // /math accept must refuse while target is disputed.
+        const beforeNotif = h.notifications.length;
+        await h.command("accept Trying to accept over dispute");
+        assert.ok(h.notifications.slice(beforeNotif).some(n => n.message.includes("explicitly disputed")));
+
+        // Re-aligning resolves the dispute and allows acceptance.
+        await h.command("audit align target Resolved degenerate case");
+        await h.command("accept Verified after resolving dispute");
+        assert.match(h.messages.at(-1)!, /Phase: accepted/);
+
+        // /math theory unpin echoes canonical resolved ID, not raw prefix.
+        await h.command("theory unpin thales");
+        assert.match(h.messages.at(-1)!, /Unpinned thales-diameter-lemma from active working set\./);
+    }
+    finally {
+        await h.cleanup();
+    }
+});
+
+test("steerSection auto-unblocks failed/blocked section, editPlan separates pending vs invalidated, and show plan --json works", () => {
+    const s = diamondState();
+    s.phase = "awaiting-plan";
+    s.sections = Object.fromEntries(diamond.sections.map(sec => [sec.id, emptyProgress()]));
+    const nextPlan = structuredClone(diamond);
+    nextPlan.sections[3]!.task = "Sharpened conclusion D";
+    const planJson = JSON.parse(formatShow({ ...emptyWorkbench(), proof: s }, "plan", "--json"));
+    assert.equal(planJson.plan.conclusionId, "d");
+    assert.match(planJson.baseArtifactHash, /^[a-f0-9]{64}$/);
+    const bp = renderBlueprint({ ...emptyWorkbench(), proof: s }, [], extractReviewCone({ ...emptyWorkbench(), proof: s }, []));
+    assert.match(bp, /## Plan Co-Editing JSON Template/);
+
+    const edited = editPlan(s, nextPlan, "Tighten D");
+    assert.equal(edited.approvedFromGate, true);
+    assert.deepEqual(edited.invalidated, []);
+    assert.deepEqual(edited.pending.sort(), ["a", "b", "c", "d"]);
+    assert.equal(s.phase, "solve");
+
+    // Simulate local retry exhaustion -> blocked.
+    s.sections.b!.status = "failed";
+    s.sections.b!.attempts = 3;
+    s.sections.b!.failure = "Failed 3 times";
+    s.phase = "blocked";
+    s.failure = "Local retry limit: b";
+    assert.match(summary({ ...emptyWorkbench(), proof: s }), /\/math edit steer <id>/);
+
+    const steered = steerSection(s, "b", "Use parallelism under homothety explicitly");
+    assert.equal(steered.unblocked, true);
+    assert.equal(s.phase, "solve");
+    assert.equal(s.failure, null);
+    assert.equal(s.sections.b!.attempts, 0);
+    assert.equal(s.sections.b!.status, "pending");
+});
+
+test("/math premise + /math use-conjecture is never circular, /math config preserves localOnly, and read-only commands avoid exclusive/working", async () => {
+    const h = await extHarness();
+    try {
+        // Set up localOnly=true & widths=[1] via full config.
+        await writeFile(join(h.cwd, "local-cfg.json"), JSON.stringify({ discoveryPolicy: "model", inference: { widths: [1], localOnly: true } }));
+        await writeFile(join(h.cwd, "partial-symbolic.json"), JSON.stringify({ discoveryPolicy: "symbolic", discoveryRounds: 10 }));
+        const eulerJson = await readFile(new URL("../examples/euler-data.json", import.meta.url), "utf8");
+        await writeFile(join(h.cwd, "euler-data.json"), eulerJson);
+
+        await h.command("config local-cfg.json");
+        // Partial config without "inference" preserves localOnly=true and widths=[1]!
+        await h.command("config partial-symbolic.json");
+        assert.match(h.messages.at(-1)!, /localOnly=true/);
+        assert.match(h.messages.at(-1)!, /preserved existing inference settings/);
+
+        // /math discover policy toggles cleanly without altering inference.
+        await h.command("discover policy model");
+        await h.command("discover policy symbolic");
+        assert.match(h.messages.at(-1)!, /Set discovery policy to symbolic/);
+        assert.match(h.messages.at(-1)!, /localOnly=true/);
+
+        // Run discovery -> /math premise -> /math use-conjecture: target conjecture must NOT appear in its own Assumptions!
+        await h.command("dataset euler-data.json");
+        await h.command("discover run");
+        await h.command("premise Promote certified implication");
+        await h.command("use-conjecture");
+        const statusAfterUse = h.messages.at(-1)!;
+        assert.match(statusAfterUse, /Target: For integer features .* establish V − E \+ n1 = n2 ⇒ V − F \+ r2 = r1/);
+        const assumptionsLine = statusAfterUse.split("\n").find(l => l.startsWith("Assumptions:")) ?? "";
+        assert.doesNotMatch(assumptionsLine, /⇒/, `Circular assumption leaked into use-conjecture: ${assumptionsLine}`);
+
+        // Read-only commands do not push "· working" to the status bar.
+        const beforeStatuses = h.statuses.length;
+        await h.command("config");
+        await h.command("theory list");
+        await h.command("object list");
+        await h.command("audit cone");
+        const addedStatuses = h.statuses.slice(beforeStatuses);
+        assert.ok(addedStatuses.every(s => !s.includes("working")), `Read-only command flashed working: ${addedStatuses.join(", ")}`);
+
+        // Fresh empty session shows recovery tip in /math status when sessions.json has saved heads.
+        h.setBranch([]);
+        await h.emit("session_start");
+        await h.command("status");
+        assert.match(h.messages.at(-1)!, /recoverable checkpoint\(s\) exist in \.pi\/math\//);
     }
     finally {
         await h.cleanup();

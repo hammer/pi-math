@@ -124,7 +124,7 @@ function assertNoTargetDrift(state: ResearchState, file: Pick<ParsedEditFile, "p
 }
 
 /** Human-only plan co-editing: validates DAG & obligations and applies minimal transitive invalidation. */
-export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: string, options: { expectedBaseHash?: string | undefined; forceRebase?: boolean | undefined; problem?: string | undefined; assumptions?: string[] | undefined } = {}): { invalidated: string[]; preserved: string[] } {
+export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: string, options: { expectedBaseHash?: string | undefined; forceRebase?: boolean | undefined; problem?: string | undefined; assumptions?: string[] | undefined } = {}): { invalidated: string[]; preserved: string[]; pending: string[]; approvedFromGate: boolean } {
     if (!state.plan)
         throw new Error("No proof plan exists yet; approve a route and decompose first");
     if (!reason.trim())
@@ -134,12 +134,15 @@ export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: stri
     const validated = PlanSchema.parse(nextPlan);
     validatePlan(validated, obligationIds(state));
     const oldPlan = state.plan;
+    const approvedFromGate = state.phase === "awaiting-plan";
     const revised = reviseGraph(oldPlan, validated, state.sections, []);
-    const preserved: string[] = [], invalidated: string[] = [];
+    const preserved: string[] = [], invalidated: string[] = [], pending: string[] = [];
     for (const s of validated.sections) {
         const before = state.sections[s.id];
         if (before?.status === "accepted" && revised[s.id]?.status === "accepted")
             preserved.push(s.id);
+        else if (!before || before.status === "pending")
+            pending.push(s.id);
         else
             invalidated.push(s.id);
     }
@@ -148,10 +151,10 @@ export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: stri
     state.verification = null;
     state.failure = null;
     state.phase = Object.values(state.sections).every(p => p.status === "accepted") ? "verify" : "solve";
-    humanDecision(state, "edit", `Edited plan (${invalidated.length} invalidated, ${preserved.length} preserved): ${reason.trim()}`);
+    humanDecision(state, "edit", `Edited plan (${invalidated.length} invalidated, ${preserved.length} preserved, ${pending.length} pending${approvedFromGate ? "; approved from awaiting-plan" : ""}): ${reason.trim()}`);
     state.revision++;
     StateSchema.parse(state);
-    return { invalidated, preserved };
+    return { invalidated, preserved, pending, approvedFromGate };
 }
 
 /** Human-only section co-authoring: updates a section, optionally pins it, and invalidates only downstream dependents. */
@@ -233,8 +236,8 @@ export function togglePinSection(state: ResearchState, sectionId: string, pinned
     StateSchema.parse(state);
 }
 
-/** Human-only directional steering attached to a section; invalidates section + descendants if already accepted. */
-export function steerSection(state: ResearchState, sectionId: string, guidance: string): { invalidated: string[] } {
+/** Human-only directional steering attached to a section; invalidates section + descendants if already accepted, or resets attempts & unblocks if failed/blocked. */
+export function steerSection(state: ResearchState, sectionId: string, guidance: string): { invalidated: string[]; unblocked: boolean } {
     if (!state.plan || !state.sections[sectionId])
         throw new Error(`Unknown section ${sectionId}`);
     const text = guidance.trim();
@@ -244,6 +247,7 @@ export function steerSection(state: ResearchState, sectionId: string, guidance: 
     const note = { text, at: new Date().toISOString(), artifactHash: currentProofHash(state) };
     progress.steering = [...(progress.steering ?? []), note].slice(-32);
     let invalidated: string[] = [];
+    let unblocked = false;
     if (progress.status === "accepted") {
         const affected = [...descendants(state.plan, [sectionId])];
         state.sections = reviseGraph(state.plan, state.plan, state.sections, [sectionId]);
@@ -251,10 +255,20 @@ export function steerSection(state: ResearchState, sectionId: string, guidance: 
         state.phase = "solve";
         invalidated = affected;
     }
-    humanDecision(state, "steer", `Steered section ${sectionId}: ${text}`);
+    else if (progress.status === "failed" || state.phase === "blocked") {
+        progress.attempts = 0;
+        progress.status = "pending";
+        progress.failure = null;
+        if (state.phase === "blocked") {
+            state.phase = "solve";
+            state.failure = null;
+            unblocked = true;
+        }
+    }
+    humanDecision(state, "steer", `Steered section ${sectionId}${unblocked ? " (reset attempts & unblocked)" : ""}: ${text}`);
     state.revision++;
     StateSchema.parse(state);
-    return { invalidated };
+    return { invalidated, unblocked };
 }
 
 /** Collect every objection currently attached across strategy, gate, sections (including pending human objections), and global verification. */

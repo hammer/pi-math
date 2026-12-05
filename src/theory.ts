@@ -178,6 +178,7 @@ export async function promoteTheoryEntry(store: ObjectStore, host: TheoryHost, i
     const updated: TheoryEntry = TheoryEntrySchema.parse({
         ...current,
         status: "active",
+        evidenceClass: current.evidenceClass === "proposed" ? "human-reviewed" : current.evidenceClass,
         updatedAt: now,
     });
     const key = await putTheoryEntry(store, host, updated);

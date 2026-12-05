@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getAgentDir, withFileMutationQueue, VERSION } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { getPreset, PRESET_REVISION, type Preset } from "./presets.ts";
-import { isLoopback, PiWorker, workerSettings, type WorkerContext } from "./adapter.ts";
+import { isLoopback, PiWorker, selectedParentModel, workerSettings, type WorkerContext } from "./adapter.ts";
 import { Broker, throwIfAborted } from "./inference.ts";
 import { ConfigSchema, ReviewSchema, type Config } from "./schema.ts";
 
@@ -112,6 +112,7 @@ export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
     checks.push({ level: VERSION === "0.85.1" ? "ok" : "warning", message: `Pi ${VERSION}; integration tested with 0.85.1. Other versions need compatibility validation.` });
     if (ctx.modelRegistry.getError()) checks.push({ level: "error", message: "Pi reports a model configuration error. Inspect models.json and use /model to reload it." });
     const roles = new Set([...ROLES, ...Object.keys(config.models), ...Object.keys(config.generation)]);
+    const roleErrors = new Map<string, string[]>();
     for (const role of roles) {
         try {
             const s = workerSettings(ctx, config, role);
@@ -119,10 +120,24 @@ export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
             workers.push({ role, model: `${s.model.provider}/${s.model.id}`, endpointOrigin, reasoning: s.reasoning, context: Number.isFinite(s.contextWindow) ? s.contextWindow : null, maxOutputTokens: s.maxOutputTokens });
             if (!ctx.modelRegistry.hasConfiguredAuth(s.model)) checks.push({ level: "error", message: `${s.model.provider}: no configured credential. Use Pi /login; local entries need a placeholder key.` });
             if (s.maxOutputTokens > config.maxReservedOutputTokens) checks.push({ level: "error", message: `${role}: one response exceeds the invocation's reserved-token budget.` });
-        } catch (e) { checks.push({ level: "error", message: `${role}: ${e instanceof Error ? e.message : "Configuration error"}` }); }
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : "Configuration error";
+            const list = roleErrors.get(msg) ?? [];
+            list.push(role);
+            roleErrors.set(msg, list);
+        }
     }
-    const parent = ctx.model?.provider && ctx.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : null;
-    if (config.localOnly && (!ctx.model || !isLoopback(ctx.model.baseUrl))) checks.push({ level: "warning", message: "Workers are local-only, but ordinary Pi conversation is not configured locally. Select the local model with /model before typing ordinary messages; /math commands run the workers directly." });
+    for (const [msg, rlist] of roleErrors) {
+        if (rlist.length === roles.size && roles.size > 1)
+            checks.push({ level: "error", message: `All ${rlist.length} worker roles: ${msg}` });
+        else if (rlist.length > 1)
+            checks.push({ level: "error", message: `${rlist.length} worker roles (${rlist.slice(0, 3).join(", ")}${rlist.length > 3 ? ", …" : ""}): ${msg}` });
+        else
+            checks.push({ level: "error", message: `${rlist[0]}: ${msg}` });
+    }
+    const parentModel = selectedParentModel(ctx);
+    const parent = parentModel ? `${parentModel.provider}/${parentModel.id}` : null;
+    if (config.localOnly && (!parentModel || !isLoopback(parentModel.baseUrl))) checks.push({ level: "warning", message: "Workers are local-only, but ordinary Pi conversation is not configured locally. Select the local model with /model before typing ordinary messages; /math commands run the workers directly." });
     if (config.localOnly && config.concurrency > 1) checks.push({ level: "warning", message: "Multiple local workers increase memory use and server queueing. Begin with concurrency 1." });
     checks.push({ level: "warning", message: "Offline checks cannot establish available RAM, the server's actual context/loaded weights, or mathematical quality. No inference was sent." });
     checks.push({ level: "ok", message: `The selected tree uses ${config.widths.reduce((a, b) => a + b, 0) * (1 + config.reviewers)} model calls per stage, plus curation and other stages. Budgets reset with each /math step or /math run.` });
@@ -131,7 +146,8 @@ export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
 }
 export function doctorMessage(r: DoctorReport): string {
     const groups = [...new Set(r.workers.map(w => `${w.model}${w.endpointOrigin ? ` (${w.endpointOrigin})` : ""}; reasoning ${w.reasoning}; output cap ${w.maxOutputTokens}; declared context ${w.context ?? "unknown"}`))];
-    return `${r.ok ? "Offline configuration checks passed." : "Setup needs attention."}\nParent Pi model: ${r.parent ?? "none selected"}\nWorkers:\n${groups.map(s => `  ${s}`).join("\n")}\n\n${r.checks.map(c => `${c.level.toUpperCase()}: ${c.message}`).join("\n")}\n\nOptional: /math doctor --probe sends two synthetic requests (at most 8,192 reserved output tokens). Hosted requests may incur charges. This checks communication and basic responses, not proof reliability.`;
+    const workerLines = groups.length ? groups.map(s => `  ${s}`).join("\n") : "  (none configured)";
+    return `${r.ok ? "Offline configuration checks passed." : "Setup needs attention."}\nParent Pi model: ${r.parent ?? "none selected"}\nWorkers:\n${workerLines}\n\n${r.checks.map(c => `${c.level.toUpperCase()}: ${c.message}`).join("\n")}\n\nOptional: /math doctor --probe sends two synthetic requests (at most 8,192 reserved output tokens). Hosted requests may incur charges. This checks communication and basic responses, not proof reliability.`;
 }
 export const PROBE_NOTICE = "Probe: two synthetic maths requests; at most 8,192 reserved output tokens. Hosted requests may be billed. No project proof is sent.";
 export async function probe(ctx: WorkerContext, config: Config, signal?: AbortSignal) {

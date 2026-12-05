@@ -81,7 +81,11 @@ export function getPreset(id: string): Preset {
     if (!found) throw new Error(`Unknown preset ${id}. Use /math setup to list choices.`);
     return structuredClone(found);
 }
-export function presetMenu(): string {
-    return "Choose where the maths assistant runs. Hosted uses a paid API; local uses your computer.\n\n" + PRESETS.map(p => `${p.id} — ${p.title}\n  ${p.description}\n  ${p.memory}`).join("\n\n")
+export function presetMenu(currentModelLabel?: string | null): string {
+    const items = PRESETS.map(p => `${p.id} — ${p.title}\n  ${p.description}\n  ${p.memory}`);
+    if (currentModelLabel !== undefined) {
+        items.push(`current-model — Active Pi model (${currentModelLabel ?? "none selected; pick one in /model first"})\n  Uses your already-authenticated Pi model with single-branch [1] settings (2 calls/stage) without editing models.json.\n  Inherits localOnly from the selected model's endpoint.`);
+    }
+    return "Choose where the maths assistant runs. Hosted uses a paid API; local uses your computer.\n\n" + items.join("\n\n")
         + "\n\nPreview: /math setup <name>\nApply: /math setup <name> --apply\nAll recipes await live hardware/provider validation. See docs/ONBOARDING.md.";
 }

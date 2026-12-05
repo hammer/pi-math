@@ -134,17 +134,17 @@ The next gate is `awaiting-plan`. Read how the proof was split into sections and
 
 After sections and global review succeed, the state becomes `awaiting-acceptance`. Read the entire argument, including objections and assumptions. Use `/math accept <your reason>` only if you accept the proof, then `/math export`. You have recorded **human acceptance**. The natural-language proof is still distinct from a machine-checked certificate.
 
-If you disagree, use `/math reexplore <why this route fails>` or `/math amend <corrected question>`. `/math cancel` stops active work. Never approve merely to make an error disappear.
+If you disagree with a proposed route, use `/math reexplore <why this route fails and what direction to try instead>` — your reason is passed directly to the next exploration worker. Use `/math amend <corrected question>` to change the target statement, or `/math cancel` to stop active work. If a section exhausts local retries (`phase: blocked`), inspect it with `/math show section <id>` and steer it with `/math edit steer <id> <guidance>` (which automatically resets its retry counter and unblocks `solve`), edit it directly via `/math edit section <id>`, or run `/math retry <reason>`. Never approve merely to make an error disappear.
 
-You can inspect routes, plans, individual sections, and drafts inline without exporting via `/math show [route|plan|section <id>|draft]`.
+You can inspect routes, plans, individual sections, and drafts inline without exporting via `/math show [route|plan [--json]|section <id>|draft]`.
 
 ### Next steps: co-authoring, review cones, and theory reuse
 
 Once you are comfortable with the basic proof loop, try the collaborative and abstraction commands:
 
-1. **Edit or steer a section:** Run `/math export --blueprint`, copy a section's hash-locked block (`<!-- pi-math-base-hash: ... -->`) into a project-local `.md` file, edit it, and apply with `/math edit section <id> --file @path.md` (which pins your section and invalidates only downstream dependents), or steer the model with `/math edit steer <id> <guidance>`.
-2. **Audit semantic bottlenecks:** Run `/math audit cone` to focus only on definitions, assumptions, citations, and conclusion interfaces, then sign off with `/math audit align <node-prefix> <reason>`.
-3. **Digest & reuse abstractions:** After an accepted proof, run `/math abstract generalize` or `/math abstract refactor`, inspect candidates with `/math theory show <prefix>`, promote and pin useful lemmas with `/math theory promote <prefix> --pin <reason>`, and unify across archived proofs (listed via `/math runs`) using `/math abstract unify current <pastRunHash>`.
+1. **Edit a plan or section:** Run `/math show plan --json` (or `/math export --blueprint`) to get a hash-locked plan JSON template for `/math edit plan --file @plan.json <reason>`, or copy a section's hash-locked block (`<!-- pi-math-base-hash: ... -->`) into a project-local `.md` file and apply with `/math edit section <id> --file @path.md` (which pins your section and invalidates only downstream dependents), or steer the model with `/math edit steer <id> <guidance>`.
+2. **Audit semantic bottlenecks:** Run `/math audit cone` to focus only on definitions, assumptions, citations, and conclusion interfaces, then sign off with `/math audit align <node-prefix> <reason>` (or flag a semantic concern with `/math audit dispute <node-prefix> <reason>`, which blocks `/math accept` until resolved and re-aligned).
+3. **Digest & reuse abstractions:** After an accepted proof, run `/math abstract generalize` or `/math abstract refactor`, inspect candidates with `/math theory show <prefix>`, promote and pin useful lemmas with `/math theory promote <prefix> --pin <reason>` (upgrading `proposed` to `human-reviewed`), import custom lemmas via `/math theory add @entry.json` (see JSON templates in [docs/USAGE.md](USAGE.md)), and unify across archived proofs (listed via `/math runs`) using `/math abstract unify current <pastRunHash>`.
 4. **Export a Collaboration Card:** Run `/math export --card` to produce `collaboration-card.md` and `collaboration-card.json` separating human edits, model review, semantic alignment, and formal checks.
 
 The onboarding presets (and `/math profile single`) use one candidate and one critic per stage (two calls, plus special calls and other stages). Applied settings are saved to `.pi/math/settings.json` as project defaults so new sessions retain your chosen model, profile, and `localOnly` flag. Read [budgets](USAGE.md#configuration-and-budgets) before increasing breadth or reasoning time.
@@ -154,13 +154,13 @@ The onboarding presets (and `/math profile single`) use one candidate and one cr
 From a **git checkout of this repository** (the `examples/` directory is only in the repo checkout, not inside unrelated projects after `pi install`), the following Pi commands run the supplied symbolic search and exact checks. No model or API credit is needed:
 
 ```text
-/math config examples/symbolic-config.json
+/math discover policy symbolic
 /math dataset examples/euler-data.json
 /math discover run
 /math export
 ```
 
-Inspect the counterexamples and the certificate in the export. This is a deliberately small mathematical fixture; [verification instructions](VERIFY.md) explain the supplied premises and independent certificate checker. Loading this configuration replaces your previous settings. Apply your chosen model preset again before returning to model-backed proof work; also set `discoveryPolicy` to `model` in a full settings file if you want model-backed discovery.
+(Alternatively, `/math config examples/symbolic-config.json` loads the symbolic discovery settings while preserving your existing inference/`localOnly` configuration unless you pass `--replace`.) Inspect the counterexamples and the certificate in the export. This is a deliberately small mathematical fixture; [verification instructions](VERIFY.md) explain the supplied premises and independent certificate checker. Switch back to model-backed discovery anytime with `/math discover policy model`.
 
 ## If something goes wrong
 

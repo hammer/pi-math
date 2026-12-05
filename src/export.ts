@@ -6,7 +6,7 @@ import { draft } from "./proof.ts";
 import { formatExpr } from "./expressions.ts";
 import { loadAllTheory, type TheoryEntry } from "./theory.ts";
 import { resolveIdPrefix, sectionAuthor, type Objection } from "./schema.ts";
-import { collectAllObjections } from "./coauthor.ts";
+import { collectAllObjections, currentProofHash } from "./coauthor.ts";
 import { buildCollaborationCard, extractReviewCone, formatReviewCone, renderBlueprint, renderCollaborationCardMarkdown } from "./audit.ts";
 import type { CertificateTree } from "./certificate.ts";
 
@@ -52,7 +52,7 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
         if (p.gate)
             parts.push(`Readiness: ${p.gate.value.reason}`);
         if (p.phase === "awaiting-route")
-            parts.push("Next: inspect full details with /math show route, or continue with /math approve [reason].");
+            parts.push("Next: inspect full details with /math show route, approve with /math approve [reason], or try a different direction with /math reexplore <reason>.");
         if (p.plan) {
             parts.push("Sections:", ...p.plan.sections.map(s => {
                 const prog = p.sections[s.id];
@@ -67,8 +67,10 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
                 return baseLine;
             }));
             if (p.phase === "awaiting-plan")
-                parts.push("Next: inspect full details with /math show plan, or continue with /math approve [reason].");
+                parts.push("Next: inspect with /math show plan (or /math show plan --json), edit with /math edit plan --file @plan.json, or continue with /math approve [reason].");
         }
+        if (p.phase === "blocked")
+            parts.push("Next: inspect failed section with /math show section <id>, steer with /math edit steer <id> <guidance> (auto-unblocks), edit directly with /math edit section <id>, or reset retries with /math retry <reason>.");
         const allObjections = collectAllObjections(p);
         if (allObjections.length)
             parts.push("Open objections:", ...allObjections.map(({ location, objection }) => formatObjectionLine(objection, location)));
@@ -89,10 +91,14 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
         parts.push(`Theory: ${w.activeTheory.length} active pinned / ${theoryCount} stored`);
     if (p) {
         const cone = extractReviewCone(w, theoryEntries);
-        if (cone.coneNodes.length && (Object.keys(w.alignments).length || cone.staleCount || ["awaiting-acceptance", "accepted"].includes(p.phase))) {
-            const stale = cone.staleCount ? ` (${cone.staleCount} stale)` : "";
+        if (cone.coneNodes.length && (Object.keys(w.alignments).length || cone.staleCount || cone.disputedCount || ["awaiting-acceptance", "accepted"].includes(p.phase))) {
+            const notes = [
+                cone.disputedCount ? `${cone.disputedCount} disputed` : "",
+                cone.staleCount ? `${cone.staleCount} stale` : "",
+            ].filter(Boolean).join(", ");
+            const detail = notes ? ` (${notes})` : "";
             const flagged = cone.flaggedCount ? `; ${cone.flaggedCount} flagged` : "";
-            parts.push(`Alignment: ${cone.alignedCount}/${cone.coneNodes.length} review-cone nodes aligned${stale}${flagged}`);
+            parts.push(`Alignment: ${cone.alignedCount}/${cone.coneNodes.length} review-cone nodes aligned${detail}${flagged}`);
         }
     }
     else if (Object.keys(w.alignments).length) {
@@ -145,6 +151,8 @@ export function formatShow(w: Workbench, sub?: string, arg?: string): string {
     if (mode === "plan") {
         if (!p.plan)
             throw new Error("No proof plan exists yet. Approve a route and run /math run first.");
+        if (arg === "--json")
+            return JSON.stringify({ baseArtifactHash: currentProofHash(p), problem: p.problem, plan: p.plan }, null, 2);
         const lines = [
             `# Proof Plan: ${p.plan.title}`,
             `Abstract: ${p.plan.abstract}`,

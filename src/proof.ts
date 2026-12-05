@@ -54,6 +54,7 @@ export function reexplore(state: ResearchState, reason: string): void {
     archive(state);
     humanDecision(state, "reexplore", reason);
     state.phase = "explore";
+    state.strategy = null;
     state.plan = null;
     state.sections = {};
     state.verification = null;
@@ -62,13 +63,24 @@ export function reexplore(state: ResearchState, reason: string): void {
     state.revision++;
 }
 export function amend(state: ResearchState, problem: string, reason: string): void {
-    if (!problem.trim())
+    const trimmed = problem.trim();
+    if (!trimmed)
         throw new Error("Empty target");
-    reexplore(state, reason);
-    humanDecision(state, "amend", reason);
-    state.problem = problem;
+    if (state.strategy || state.plan || state.verification || state.round > 0)
+        archive(state);
+    const oldProblem = state.problem;
+    const note = reason.trim() ? `${reason.trim()} (was: ${oldProblem.slice(0, 120)})` : `Changed target (was: ${oldProblem.slice(0, 120)})`;
+    humanDecision(state, "amend", note);
+    state.problem = trimmed;
+    state.phase = "explore";
     state.strategy = null;
+    state.gate = null;
+    state.plan = null;
+    state.sections = {};
+    state.verification = null;
+    state.failure = null;
     state.round = 0;
+    state.revision++;
 }
 export function addKnowledge(state: ResearchState, knowledge: Knowledge): void {
     KnowledgeSchema.parse(knowledge);
@@ -81,7 +93,11 @@ export class ProofEngine {
     constructor(readonly state: ResearchState, readonly runner: StageRunner, readonly checkpoint: (state: ResearchState) => Promise<void> = async () => { }, readonly activeTheory: readonly CompactTheoryEntry[] = []) { }
     private context() {
         const s = this.state;
-        return { problem: s.problem, assumptions: s.assumptions, knowledge: s.knowledge, ...(this.activeTheory.length ? { activeTheory: this.activeTheory } : {}), ...(captureMotivationFor(s.config) ? { captureMotivation: true } : {}), strategy: s.strategy, gate: s.gate, plan: s.plan,
+        const guidance = s.decisions
+            .filter(d => d.kind === "reexplore" || d.kind === "amend")
+            .slice(-5)
+            .map(d => ({ kind: d.kind, reason: d.reason, at: d.at }));
+        return { problem: s.problem, assumptions: s.assumptions, knowledge: s.knowledge, ...(this.activeTheory.length ? { activeTheory: this.activeTheory } : {}), ...(guidance.length ? { humanGuidance: guidance } : {}), ...(captureMotivationFor(s.config) ? { captureMotivation: true } : {}), strategy: s.strategy, gate: s.gate, plan: s.plan,
             previousAttempt: s.archives.at(-1) ?? null, globalReview: s.verification, round: s.round };
     }
     private async curate(start: number): Promise<void> {
@@ -120,7 +136,9 @@ export class ProofEngine {
                     }
                     const previous = s.archives.at(-1);
                     const review = s.verification ?? (previous?.problem === s.problem ? previous.verification : null);
-                    s.strategy = await this.runner.run("explore", PROMPTS.explore, this.context(), StrategySchema, { inheritedObjections: [...(s.strategy?.objections ?? []), ...(review?.objections ?? [])], validate: value => {
+                    const prevStrategyObjs = previous?.problem === s.problem ? (previous.strategy?.objections ?? []) : [];
+                    const inheritedExplore = [...new Map([...(s.strategy?.objections ?? []), ...prevStrategyObjs, ...(review?.objections ?? [])].map(o => [o.id, o])).values()];
+                    s.strategy = await this.runner.run("explore", PROMPTS.explore, this.context(), StrategySchema, { inheritedObjections: inheritedExplore, validate: value => {
                             if (value.target !== s.problem)
                                 throw new Error(`Strategy changed the target: expected exactly ${JSON.stringify(s.problem)}, got ${JSON.stringify(value.target)}`);
                             if (!sameAssumptions(value.hypotheses, s.assumptions))

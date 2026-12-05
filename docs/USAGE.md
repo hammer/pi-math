@@ -18,32 +18,67 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | `/math doctor --probe [--json]` | Send two bounded synthetic generation/review requests, at most 8,192 reserved output tokens; hosted calls may be billed. |
 | `/math start <question>` | Start a proof project; archive the previous proof into `pastRuns` and reset proof-scoped alignments (retaining `theory.*` alignments). |
 | `/math status` | Inspect the current branch's state, gate obligations/tasks, section failures/objections, review-cone alignment, and past-run count. |
-| `/math show [route\|plan\|section <id>\|draft]` | Inspect the full route strategy, proof plan, section draft/objections, or assembled proof inline without exporting. |
+| `/math show [route\|plan [--json]\|section <id>\|draft]` | Inspect the full route strategy, proof plan (or copyable edit JSON via `--json`), section draft/objections, or assembled proof inline without exporting. |
 | `/math step` | Advance one phase or one eligible wave of sections. |
 | `/math run` | Advance until a human gate, completion, limit, or failure. |
 | `/math approve [reason]` | Approve the current route or plan. |
-| `/math accept <reason>` | Record final human acceptance, only after clean global model review. |
-| `/math reexplore <reason>` | Archive the current attempt and search again with its feedback. |
-| `/math amend <new target>` | Archive and invalidate the old argument; start exploration on a new target. Existing explicit assumptions are retained; use a new project if those should change. |
+| `/math accept <reason>` | Record final human acceptance, only after clean global model review and with zero `disputed` review-cone nodes. |
+| `/math reexplore <reason>` | Archive the current attempt and search again, passing your reason to the next exploration worker as human guidance. |
+| `/math amend <new target>` | Archive (when work exists) and invalidate the old argument; start exploration on a new target. Existing explicit assumptions are retained; use a new project if those should change. |
 | `/math retry <reason>` | Reset exhausted local attempt counters on a blocked plan; preserve accepted sections. |
-| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [--force-rebase] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and scoped per-section/whole-proof `baseArtifactHash` locking on file imports. |
+| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [--force-rebase] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and scoped per-section/whole-proof `baseArtifactHash` locking on file imports. Steering a failed/blocked section automatically resets its retry counter and resumes `solve`. |
 | `/math object <list\|add\|respond\|override> ...` | Inspect objections, add a sourced human objection (positional or `--section <id> --severity <...> --scope <...>` flags), submit a rebuttal, or record a non-destructive visible override (supports unique ID prefixes). |
-| `/math audit [cone [id]\|align <id> <reason>\|dispute <id> <reason>]` | Compute the deterministic semantic Review Cone (suppressing internal proof-body bulk) and record hash-bound `human-aligned` / `disputed` status (supports unique ID prefixes). |
+| `/math audit [cone [id]\|align <id> <reason>\|dispute <id> <reason>]` | Compute the deterministic semantic Review Cone (suppressing internal proof-body bulk) and record hash-bound `human-aligned` / `disputed` status (supports unique ID prefixes; disputed nodes block `/math accept` until resolved and re-aligned). |
 | `/math dataset <JSON path>` | Replace the discovery environment, retaining its previous run. |
-| `/math discover [run\|promote-def <name> <reason>]` | Execute one discovery round, a bounded episode, or promote a proposed definition into the typed AST vocabulary. |
-| `/math use-conjecture` | Start a proof project from the last conjecture, carrying active definitions and any MECA mechanism hypothesis into initial knowledge. |
+| `/math discover [run\|policy <symbolic\|model>\|promote-def <name> <reason>]` | Execute one discovery round, run a bounded episode, toggle `discoveryPolicy` without altering inference settings, or promote a proposed definition into the typed AST vocabulary. |
+| `/math use-conjecture` | Start a proof project from the last conjecture using the exact premises from that discovery round (never circularly assuming a newly promoted conjecture), carrying active definitions and any MECA mechanism hypothesis into initial knowledge. |
 | `/math premise <reason>` | Promote the last machine-checked conjecture to background knowledge. |
-| `/math theory [list\|show\|add\|promote [--pin]\|pin\|unpin\|deprecate]` | Manage the cross-project hash-addressed Theory Registry and bounded active working set (supports unique ID prefixes; definitions/abstractions require concrete witnesses and non-examples before promotion). |
+| `/math theory [list\|show\|add\|promote [--pin]\|pin\|unpin\|deprecate]` | Manage the cross-project hash-addressed Theory Registry and bounded active working set (supports unique ID prefixes; definitions/abstractions require concrete witnesses and non-examples before promotion; promoting a `proposed` entry upgrades its evidence class to `human-reviewed`). |
 | `/math abstract <generalize\|refactor\|unify <ref1> <ref2> ...>` | Run lean post-proof vertical digestion (`generalize`, `refactor`) or cross-problem anti-unification (`unify`) into strictly unverified candidate theory entries. |
 | `/math runs` | List archived proof/discovery runs in `pastRuns` with short hash prefixes ready for `/math abstract unify`. |
 | `/math sessions` | List recoverable project checkpoints recorded in `.pi/math/sessions.json`. |
 | `/math restore <hash>` | Restore a validated checkpoint from `.pi/math/objects/` by unique hash prefix into the current Pi session branch. |
-| `/math config [JSON path]` | Display settings, or replace them from a validated JSON file and persist as project defaults. |
+| `/math config [JSON path [--replace]]` | Display settings (read-only), or load settings from a validated JSON file and persist as project defaults. If `inference` is omitted from the file, existing inference settings (`localOnly`, model overrides, widths) are preserved unless `--replace` is passed. |
 | `/math profile single` / `compact` / `paper` | Set tree widths to `[1]` / `[4,2,1]` / `[16,8,5,1]` (2, 14, or 60 calls/stage with 1 reviewer) and persist as project defaults. |
 | `/math export [--blueprint] [--card]` | Create a fresh export directory containing `research.md`, `research.json`, `proof.tex`, `review-cone.md`, `blueprint.md`, and `collaboration-card.md`/`.json`. |
 | `/math cancel` | Abort work and retain completed checkpoints. |
 
-Paths are relative to the current Pi project, may have a leading `@`, and must resolve inside that project. Input JSON is limited to 2 MB. Use quotation marks around paths containing spaces. The LaTeX export wraps the model's raw mathematical body; it is a draft to inspect and edit, not an automatically compiled or verified document.
+Paths are relative to the current Pi project, may have a leading `@`, and must resolve inside that project. Input JSON is limited to 2 MB. Use quotation marks around paths containing spaces. Read-only commands (`/math status`, `/math show`, `/math config`, offline `/math doctor`, `/math setup` previews, `/math theory list|show`, `/math object list`, `/math audit cone`, `/math runs`, `/math sessions`) can run even while `/math run` is executing. The LaTeX export wraps the model's raw mathematical body; it is a draft to inspect and edit, not an automatically compiled or verified document.
+
+### JSON templates for `/math edit plan` and `/math theory add`
+
+Run `/math show plan --json` (or copy the `Plan Co-Editing JSON Template` block from `blueprint.md`) to generate a hash-locked file for `/math edit plan --file @plan.json <reason>`:
+
+```json
+{
+  "baseArtifactHash": "<64-char sha256 from /math show plan --json>",
+  "problem": "<exact target statement>",
+  "plan": {
+    "title": "Proof title",
+    "abstract": "Short summary",
+    "conclusionId": "s2",
+    "sections": [
+      { "id": "s1", "title": "Setup", "task": "Prove setup lemma", "dependsOn": [], "obligations": [] },
+      { "id": "s2", "title": "Conclusion", "task": "Deduce main claim", "dependsOn": ["s1"], "obligations": [] }
+    ]
+  }
+}
+```
+
+For `/math theory add @entry.json`, imported entries always start with `status: "candidate"` and require `id`, `kind` (`definition`, `abstraction`, `interface`, `lemma`, `analogy`, `obstruction`, `failure`, `reference`), `title`, `statement`, `hypotheses`, and `sources` (definitions/abstractions/interfaces also require at least one concrete `witnesses` item and one `nonExamples` item before `/math theory promote`):
+
+```json
+{
+  "id": "thales-diameter-lemma",
+  "kind": "lemma",
+  "title": "Thales Right-Angle Diameter Criterion",
+  "statement": "A point D lies on the circle with diameter XY iff DX ⊥ DY.",
+  "hypotheses": ["X and Y are distinct points in the Euclidean plane"],
+  "witnesses": [{ "label": "Unit circle", "detail": "D=(0,1) lies on the circle with diameter (-1,0)-(1,0)." }],
+  "nonExamples": [{ "label": "Acute vertex", "violatedAxiom": "DX ⊥ DY", "detail": "D=(0,2) lies outside the circle." }],
+  "sources": ["human:custom-notes"]
+}
+```
 
 ## Tools for the parent agent
 

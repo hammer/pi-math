@@ -25,10 +25,16 @@ export function isLoopback(baseUrl: string): boolean {
             && !u.username && !u.password && !u.search && !u.hash;
     } catch { return false; }
 }
+export function selectedParentModel(ctx: Pick<WorkerContext, "model">): Model<Api> | null {
+    const m = ctx.model;
+    if (!m || !m.provider || !m.id || (m.provider === "unknown" && m.id === "unknown"))
+        return null;
+    return m;
+}
 export function selectWorkerModel(ctx: WorkerContext, config: Config, role: string): Model<Api> {
     const [stage, suffix] = role.split("/");
     const chosen = config.models[role] ?? config.models[suffix ?? ""] ?? config.models[stage!] ?? config.models.default;
-    const model = chosen ? ctx.modelRegistry.find(chosen.provider, chosen.id) : ctx.model;
+    const model = chosen ? ctx.modelRegistry.find(chosen.provider, chosen.id) : selectedParentModel(ctx);
     if (!model) throw new Error("No research model available. Use /math setup or select a Pi model with /model; check the exact provider/model ID.");
     if (ctx.scopedModels.length && !ctx.scopedModels.some(s => s.model.id === model.id && s.model.provider === model.provider))
         throw new Error("Research model is outside the session's scoped models. Add it to the scope or change /math config.");

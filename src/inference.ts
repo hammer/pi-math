@@ -87,8 +87,9 @@ export class Broker {
     private limiter: Semaphore;
     private stop = new AbortController();
     private serial = 0;
+    private activeCalls = 0;
     private runId = randomUUID();
-    constructor(readonly worker: Worker, readonly config: Config, readonly audit: AuditSink = async () => { }, readonly signal?: AbortSignal, readonly onProgress?: (info: { role: string; call: number; maxCalls: number }) => void) {
+    constructor(readonly worker: Worker, readonly config: Config, readonly audit: AuditSink = async () => { }, readonly signal?: AbortSignal, readonly onProgress?: (info: { role: string; call: number; maxCalls: number; done?: boolean }) => void) {
         this.limiter = new Semaphore(config.concurrency);
     }
     cancel(): void { this.stop.abort(); }
@@ -117,7 +118,8 @@ export class Broker {
             this.usage.calls++;
             this.usage.reservedOutputTokens += maxOutputTokens;
             reserved = true;
-            this.onProgress?.({ role, call: this.usage.calls, maxCalls: this.config.maxCalls });
+            this.activeCalls++;
+            this.onProgress?.({ role, call: this.usage.calls, maxCalls: this.config.maxCalls, done: false });
             const cancelled = new Promise<never>((_, reject) => {
                 cancelListener = () => reject(timeout.signal.aborted ? new Error("Worker timed out") : abortError());
                 signal.addEventListener("abort", cancelListener, { once: true });
@@ -160,8 +162,12 @@ export class Broker {
             if (cancelListener)
                 signal.removeEventListener("abort", cancelListener);
             try {
-                if (reserved)
+                if (reserved) {
+                    this.activeCalls = Math.max(0, this.activeCalls - 1);
+                    if (this.activeCalls === 0)
+                        this.onProgress?.({ role, call: this.usage.calls, maxCalls: this.config.maxCalls, done: true });
                     await this.audit({ id, role, system, prompt, startedAt, finishedAt: new Date().toISOString(), response, error: failure });
+                }
             }
             finally {
                 release();

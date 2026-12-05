@@ -39,11 +39,26 @@ export class StageRunner {
             // Human-overridden objections remain visibly preserved in the ledger (non-destructive).
             const resolved = new Set(reviews[0]!.review.resolved.map(r => r.id).filter(id => reviews.every(r => r.review.resolved.some(x => x.id === id))));
             const objections = all.filter(o => o.humanDisposition?.kind === "override" || !resolved.has(o.id));
+            const normText = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+            const objKey = (o: Pick<Objection, "scope" | "sections" | "severity" | "claim" | "reason">) =>
+                `${o.scope}|${[...o.sections].sort().join(",")}|${o.severity}|${normText(o.claim)}|${normText(o.reason)}`;
+            const existingKeys = new Set(objections.map(objKey));
             for (const r of reviews) {
-                for (const [i, issue] of r.review.issues.entries())
+                for (const [i, issue] of r.review.issues.entries()) {
+                    const key = objKey(issue);
+                    if (existingKeys.has(key))
+                        continue;
+                    existingKeys.add(key);
                     objections.push({ ...issue, id: `${r.id}-issue-${i}`, source: r.id });
-                if (r.review.verdict !== "accept" && !r.review.issues.some(o => o.severity !== "minor"))
-                    objections.push({ id: `${r.id}-verdict`, source: r.id, claim: "Reviewer did not accept this artifact", reason: r.review.summary, severity: "major", scope: "artifact", sections: [] });
+                }
+                if (r.review.verdict !== "accept" && !r.review.issues.some(o => o.severity !== "minor")) {
+                    const verdictObj = { id: `${r.id}-verdict`, source: r.id, claim: "Reviewer did not accept this artifact", reason: r.review.summary, severity: "major" as const, scope: "artifact" as const, sections: [] as string[] };
+                    const key = objKey(verdictObj);
+                    if (!existingKeys.has(key)) {
+                        existingKeys.add(key);
+                        objections.push(verdictObj);
+                    }
+                }
             }
             for (const o of objections)
                 if (o.scope === "target" || o.source === "human" || o.humanDisposition?.kind === "override" || options.preserveAllObjections)

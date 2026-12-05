@@ -30,6 +30,7 @@ export interface ReviewCone {
     suppressedNodes: ReviewNode[];
     reductionRatio: number;
     alignedCount: number;
+    disputedCount: number;
     staleCount: number;
     flaggedCount: number;
 }
@@ -240,6 +241,7 @@ export function extractReviewCone(w: Workbench, theoryEntries: readonly TheoryEn
         suppressedNodes,
         reductionRatio: totalNodes ? suppressedNodes.length / totalNodes : 0,
         alignedCount: coneNodes.filter(n => n.effectiveAlignment === "human-aligned").length,
+        disputedCount: coneNodes.filter(n => n.effectiveAlignment === "disputed").length,
         staleCount: coneNodes.filter(n => n.effectiveAlignment === "stale").length,
         flaggedCount: coneNodes.filter(n => n.riskFlags.length > 0).length,
     };
@@ -291,7 +293,7 @@ export function formatReviewCone(cone: ReviewCone): string {
     const lines = [
         `Semantic Review Cone for [${cone.targetId}]`,
         `Nodes requiring human semantic audit: ${cone.coneNodes.length}/${cone.totalNodes} (${cone.suppressedNodes.length} proof-body/routine nodes suppressed; ${pct}% reduction)`,
-        `Aligned: ${cone.alignedCount}/${cone.coneNodes.length} | Stale: ${cone.staleCount} | Flagged: ${cone.flaggedCount}`,
+        `Aligned: ${cone.alignedCount}/${cone.coneNodes.length}${cone.disputedCount ? ` | Disputed: ${cone.disputedCount}` : ""} | Stale: ${cone.staleCount} | Flagged: ${cone.flaggedCount}`,
     ];
     for (const n of cone.coneNodes) {
         const flags = n.riskFlags.length ? ` ⚠ [${n.riskFlags.join(", ")}]` : "";
@@ -353,6 +355,15 @@ export function renderBlueprint(w: Workbench, theoryEntries: readonly TheoryEntr
                     ``,
                 );
             }
+            lines.push(
+                `## Plan Co-Editing JSON Template`,
+                ``,
+                `Save the JSON block below (or run \`/math show plan --json\`) into a project-local \`.json\` file, edit the plan DAG, and apply with \`/math edit plan --file @plan.json <reason>\`:`,
+                "```json",
+                JSON.stringify({ baseArtifactHash: baseHash, problem: p.problem, plan: p.plan }, null, 2),
+                "```",
+                ``,
+            );
         }
     }
     else
@@ -394,7 +405,9 @@ export interface CollaborationCard {
         discoveryCertifiedNondegenerate: number;
         reviewConeAligned: number;
         reviewConeTotal: number;
+        reviewConeDisputed: number;
         reviewConeStale: number;
+        reviewConeFlagged: number;
         humanAcceptanceRecorded: boolean;
         humanOverriddenObjections: number;
     };
@@ -470,7 +483,9 @@ export function buildCollaborationCard(w: Workbench, theoryEntries: readonly The
             discoveryCertifiedNondegenerate: discCertNondegen,
             reviewConeAligned: cone.alignedCount,
             reviewConeTotal: cone.coneNodes.length,
+            reviewConeDisputed: cone.disputedCount,
             reviewConeStale: cone.staleCount,
+            reviewConeFlagged: cone.flaggedCount,
             humanAcceptanceRecorded: p?.phase === "accepted",
             humanOverriddenObjections: overriddenObjections(allProofObjs).length,
         },
@@ -514,7 +529,7 @@ export function renderCollaborationCardMarkdown(card: CollaborationCard): string
         `| Global model review verdict | ${card.evidenceLedger.modelGlobalVerdict ?? "not run"} |`,
         `| Exact algebraic certificates (discovery) | ${card.evidenceLedger.exactCertificates} |`,
         `| Lean-checked goals (discovery) | ${card.evidenceLedger.leanCheckedGoals} |`,
-        `| Review-cone semantic alignment | ${card.evidenceLedger.reviewConeAligned}/${card.evidenceLedger.reviewConeTotal} aligned (${card.evidenceLedger.reviewConeStale} stale) |`,
+        `| Review-cone semantic alignment | ${card.evidenceLedger.reviewConeAligned}/${card.evidenceLedger.reviewConeTotal} aligned (${card.evidenceLedger.reviewConeStale} stale, ${card.evidenceLedger.reviewConeDisputed} disputed, ${card.evidenceLedger.reviewConeFlagged} flagged) |`,
         `| Human final acceptance recorded | ${card.evidenceLedger.humanAcceptanceRecorded ? "yes" : "no"} |`,
         `| Human-overridden objections (preserved visibly) | ${card.evidenceLedger.humanOverriddenObjections} |`,
         ``,
