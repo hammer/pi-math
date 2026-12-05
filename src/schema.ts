@@ -1,14 +1,29 @@
 import { z } from "zod";
 export const Text = z.string().trim().min(1).max(60000);
+export const ShortText = z.string().trim().min(1).max(1200);
 export const Id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
 export const Strings = z.array(Text).max(100);
 export const Severity = z.enum(["minor", "major", "fatal"]);
+export const MotivationSchema = z.object({
+    keyIdea: ShortText,
+    whyThisMove: ShortText,
+    rejectedNaive: ShortText.optional(),
+    generalizationHint: ShortText.optional(),
+}).strict();
+export type Motivation = z.infer<typeof MotivationSchema>;
+export const HumanDispositionSchema = z.object({
+    kind: z.enum(["responded", "override"]),
+    argument: Text,
+    at: Text,
+    artifactHash: Text,
+}).strict();
+export type HumanDisposition = z.infer<typeof HumanDispositionSchema>;
 export const IssueSchema = z.object({
     claim: Text, reason: Text, severity: Severity,
     scope: z.enum(["artifact", "target", "strategy", "section"]),
     sections: z.array(Id).max(100),
 }).strict();
-export const ObjectionSchema = IssueSchema.extend({ id: Id, source: Id });
+export const ObjectionSchema = IssueSchema.extend({ id: Id, source: Id, humanDisposition: HumanDispositionSchema.optional() });
 export type Objection = z.infer<typeof ObjectionSchema>;
 export const ResolutionSchema = z.object({ id: Id, reason: Text }).strict();
 export const ReviewSchema = z.object({
@@ -44,6 +59,7 @@ export const StrategySchema = z.object({
     alternatives: z.array(Text).max(2),
     obligations: z.array(ObligationSchema).max(100),
     evidence: Strings,
+    motivation: MotivationSchema.optional(),
 }).strict();
 export type Strategy = z.infer<typeof StrategySchema>;
 export const GateSchema = z.object({
@@ -67,6 +83,7 @@ export const SectionSchema = z.object({
     status: z.enum(["complete", "partial", "blocked"]),
     assumptions: Strings, usedDependencies: z.array(Id).max(64),
     gaps: Strings,
+    motivation: MotivationSchema.optional(),
 }).strict();
 export type Section = z.infer<typeof SectionSchema>;
 export const VerificationSchema = z.object({
@@ -143,14 +160,25 @@ export function captureMotivationFor(config: Config): boolean {
 export function maxActiveTheoryFor(config: Config): number {
     return config.maxActiveTheory ?? 12;
 }
+export const SteeringNoteSchema = z.object({
+    text: Text,
+    at: Text,
+    artifactHash: Text,
+}).strict();
 export const ProgressSchema = z.object({
     status: z.enum(["pending", "accepted", "failed"]),
     attempts: z.number().int().nonnegative(),
     candidate: bundleSchema(SectionSchema).nullable(),
     previous: z.array(bundleSchema(SectionSchema)),
     failure: z.string().nullable(),
+    author: z.enum(["model", "human", "co-authored"]).optional(),
+    pinned: z.boolean().optional(),
+    steering: z.array(SteeringNoteSchema).max(32).optional(),
 }).strict();
 export type Progress = z.infer<typeof ProgressSchema>;
+export function sectionAuthor(progress: Pick<Progress, "author"> | undefined): "model" | "human" | "co-authored" {
+    return progress?.author ?? "model";
+}
 export const StateSchema = z.object({
     version: z.literal(1), id: Id, revision: z.number().int().nonnegative(),
     createdAt: Text, problem: Text, assumptions: Strings,
@@ -181,5 +209,8 @@ export function parseJson<T>(raw: string, schema: z.ZodType<T>): T {
     return schema.parse(JSON.parse(fenced ? fenced[1]! : trimmed));
 }
 export function serious(objections: readonly Objection[]): boolean {
-    return objections.some(o => o.severity !== "minor");
+    return objections.some(o => o.severity !== "minor" && o.humanDisposition?.kind !== "override");
+}
+export function overriddenObjections(objections: readonly Objection[]): Objection[] {
+    return objections.filter(o => o.humanDisposition?.kind === "override");
 }

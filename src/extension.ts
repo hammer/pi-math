@@ -17,6 +17,7 @@ import { LeanProver } from "./lean.ts";
 import { ModelPolicy, HeuristicPolicy } from "./policies.ts";
 import { emptyWorkbench, parseWorkbench, restoreWorkbench, SettingsSchema, WORKBENCH_TYPE_V2, isWorkbenchEntry, type Workbench } from "./workbench.ts";
 import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry, formatTheoryList, loadActiveTheory, loadAllTheory, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, recordTheoryReuse, syncDiscoveryDefinitions, TheoryEntrySchema, unpinTheoryEntry } from "./theory.ts";
+import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, parseLockedEditFile, readProjectText, steerSection, togglePinSection } from "./coauthor.ts";
 import { summary, exportWorkbench } from "./export.ts";
 import { presetMenu } from "./presets.ts";
 import { setupPreset, setupMessage, doctor, doctorMessage, probe, PROBE_NOTICE } from "./onboarding.ts";
@@ -28,6 +29,8 @@ const HELP = `/math setup [preset] [--apply] — choose hosted or local models; 
 /math approve [reason] — approve the displayed route or plan
 /math accept <reason> — record human acceptance after global review
 /math reexplore <reason> | amend <new target> | retry <reason>
+/math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [<text>] — co-author or steer
+/math object <list|add|respond|override> ... — non-destructive objection ledger interaction
 /math dataset <JSON path> — load a discovery environment
 /math discover [run] — one discovery cycle, or a bounded episode
 /math use-conjecture — start a proof project from the last conjecture
@@ -331,6 +334,115 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             p.failure = null;
                             await save(ctx);
                             break;
+                        }
+                        case "edit": {
+                            if (!w.proof)
+                                throw new Error("Start a proof project first");
+                            const [sub, ...argsRest] = pieces;
+                            if (sub === "steer") {
+                                const [sectionId, ...guidanceParts] = argsRest, guidance = guidanceParts.join(" ").trim();
+                                if (!sectionId || !guidance)
+                                    throw new Error("Use /math edit steer <sectionId> <guidance>");
+                                const res = steerSection(w.proof, sectionId, guidance);
+                                await save(ctx);
+                                show(`Recorded steering for section ${sectionId}.${res.invalidated.length ? ` Invalidated: ${res.invalidated.join(", ")}.` : ""}\n${summary(w)}`);
+                                return;
+                            }
+                            if (sub === "plan") {
+                                const fileIdx = argsRest.indexOf("--file");
+                                if (fileIdx < 0 || !argsRest[fileIdx + 1])
+                                    throw new Error("Use /math edit plan --file <JSON path> [--force-rebase] [reason]");
+                                const pathArg = argsRest[fileIdx + 1]!;
+                                const forceRebase = argsRest.includes("--force-rebase");
+                                const reason = argsRest.filter((_, i) => i !== fileIdx && i !== fileIdx + 1 && argsRest[i] !== "--force-rebase").join(" ").trim() || "Human edited proof plan";
+                                const parsed = parseLockedEditFile(await readProjectText(ctx.cwd, pathArg));
+                                if (!parsed.plan)
+                                    throw new Error("Plan edit file must contain a top-level 'plan' object");
+                                const res = editPlan(w.proof, parsed.plan, reason, { expectedBaseHash: parsed.baseArtifactHash, forceRebase, problem: parsed.problem, assumptions: parsed.assumptions });
+                                await save(ctx);
+                                show(`Updated proof plan. Invalidated: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${summary(w)}`);
+                                return;
+                            }
+                            if (sub === "section") {
+                                const [sectionId, ...restArgs] = argsRest;
+                                if (!sectionId)
+                                    throw new Error("Use /math edit section <id> [--file @path] [--pin|--unpin] [--force-rebase] [<text>]");
+                                const wantPin = restArgs.includes("--pin");
+                                const wantUnpin = restArgs.includes("--unpin");
+                                if (wantPin && wantUnpin)
+                                    throw new Error("Cannot combine --pin and --unpin");
+                                const forceRebase = restArgs.includes("--force-rebase");
+                                const fileIdx = restArgs.indexOf("--file");
+                                const filePath = fileIdx >= 0 ? restArgs[fileIdx + 1] : undefined;
+                                if (fileIdx >= 0 && !filePath)
+                                    throw new Error("Supply a file path after --file");
+                                const text = restArgs.filter((tok, i) => tok !== "--pin" && tok !== "--unpin" && tok !== "--force-rebase" && i !== fileIdx && i !== fileIdx + 1).join(" ").trim();
+                                if (!filePath && !text && (wantPin || wantUnpin)) {
+                                    togglePinSection(w.proof, sectionId, wantPin, `Human ${wantPin ? "pinned" : "unpinned"} section ${sectionId}`);
+                                    await save(ctx);
+                                    break;
+                                }
+                                let body = text, claimedResult: string | undefined, expectedBaseHash: string | undefined, problem: string | undefined, assumptions: string[] | undefined;
+                                if (filePath) {
+                                    const parsed = parseLockedEditFile(await readProjectText(ctx.cwd, filePath));
+                                    if (!parsed.section?.body)
+                                        throw new Error("Section edit file contains no section body");
+                                    body = parsed.section.body;
+                                    claimedResult = parsed.section.claimedResult;
+                                    expectedBaseHash = parsed.baseArtifactHash;
+                                    problem = parsed.problem;
+                                    assumptions = parsed.assumptions;
+                                }
+                                if (!body)
+                                    throw new Error("Provide inline section text or --file <path>");
+                                const res = editSection(w.proof, sectionId, { body, claimedResult, pin: wantUnpin ? false : true }, filePath ? `Edited from ${filePath}` : "Inline human section edit", { expectedBaseHash, forceRebase, problem, assumptions });
+                                await save(ctx);
+                                show(`Updated section ${sectionId}. Invalidated dependents: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${summary(w)}`);
+                                return;
+                            }
+                            throw new Error("Use /math edit <plan|section <id>|steer <id>> ...");
+                        }
+                        case "object": {
+                            if (!w.proof)
+                                throw new Error("Start a proof project first");
+                            const [sub = "list", ...argsRest] = pieces;
+                            if (sub === "list") {
+                                const all = collectAllObjections(w.proof);
+                                show(all.length ? all.map(({ location, objection: o }) => `- (${location}) [${o.severity}/${o.scope}] ${o.id}: ${o.claim} — ${o.reason}${o.humanDisposition ? ` [HUMAN ${o.humanDisposition.kind.toUpperCase()}]` : ""}`).join("\n") : "No open objections recorded.");
+                                return;
+                            }
+                            if (sub === "add") {
+                                const [severity, scope, ...tail] = argsRest;
+                                if (!severity || !["minor", "major", "fatal"].includes(severity) || !scope || !["artifact", "target", "strategy", "section"].includes(scope))
+                                    throw new Error("Use /math object add <minor|major|fatal> <artifact|target|strategy|section> [sectionId] <claim> :: <reason>");
+                                let sections: string[] = [], bodyTokens = tail;
+                                if (scope === "section") {
+                                    const [secId, ...restTail] = tail;
+                                    if (!secId)
+                                        throw new Error("Section-scoped objection requires a section ID");
+                                    sections = [secId];
+                                    bodyTokens = restTail;
+                                }
+                                const rawText = bodyTokens.join(" ").trim();
+                                const [claimPart, reasonPart] = rawText.split("::");
+                                const claim = (claimPart ?? "").trim(), reason = (reasonPart ?? claimPart ?? "").trim();
+                                if (!claim)
+                                    throw new Error("Supply an objection claim (and optional :: reason)");
+                                const created = addHumanObjection(w.proof, { claim, reason, severity: severity as "minor" | "major" | "fatal", scope: scope as "artifact" | "target" | "strategy" | "section", sections });
+                                await save(ctx);
+                                show(`Recorded human objection ${created.id}.\n${summary(w)}`);
+                                return;
+                            }
+                            if (sub === "respond" || sub === "override") {
+                                const [objId, ...argParts] = argsRest, argument = argParts.join(" ").trim();
+                                if (!objId || !argument)
+                                    throw new Error(`Use /math object ${sub} <objectionId> <argument>`);
+                                const updated = disposeObjection(w.proof, objId, argument, sub === "override" ? "override" : "responded");
+                                await save(ctx);
+                                show(`Recorded non-destructive human ${updated.humanDisposition!.kind} on ${updated.id}.\n${summary(w)}`);
+                                return;
+                            }
+                            throw new Error("Use /math object <list|add|respond|override> ...");
                         }
                         case "dataset":
                             await importDataset(ctx, rest);

@@ -5,6 +5,11 @@ import type { Workbench } from "./workbench.ts";
 import { draft } from "./proof.ts";
 import { formatExpr } from "./expressions.ts";
 import { loadAllTheory, type TheoryEntry } from "./theory.ts";
+import { sectionAuthor, type Objection } from "./schema.ts";
+function formatObjectionLine(o: Objection): string {
+    const tag = o.humanDisposition ? ` [HUMAN ${o.humanDisposition.kind.toUpperCase()}: ${o.humanDisposition.argument}]` : "";
+    return `- [${o.severity}] ${o.id}: ${o.claim} — ${o.reason}${tag}`;
+}
 export function summary(w: Workbench): string {
     const p = w.proof, d = w.discovery;
     const parts = ["Pi Math — research status"];
@@ -17,10 +22,15 @@ export function summary(w: Workbench): string {
         if (p.gate)
             parts.push(`Readiness: ${p.gate.value.reason}`);
         if (p.plan)
-            parts.push("Sections:", ...p.plan.sections.map(s => `- ${s.id}: ${s.title} — ${p.sections[s.id]?.status ?? "pending"}; depends on ${s.dependsOn.join(", ") || "none"}`));
+            parts.push("Sections:", ...p.plan.sections.map(s => {
+                const prog = p.sections[s.id];
+                const author = sectionAuthor(prog);
+                const badges = [author !== "model" ? author : "", prog?.pinned ? "pinned" : "", prog?.steering?.length ? `steered:${prog.steering.length}` : ""].filter(Boolean).join(", ");
+                return `- ${s.id}: ${s.title} — ${prog?.status ?? "pending"}${badges ? ` (${badges})` : ""}; depends on ${s.dependsOn.join(", ") || "none"}`;
+            }));
         const objections = [...(p.strategy?.objections ?? []), ...(p.gate?.objections ?? []), ...(p.verification?.objections ?? [])];
         if (objections.length)
-            parts.push("Open objections:", ...objections.map(o => `- [${o.severity}] ${o.id}: ${o.claim} — ${o.reason}`));
+            parts.push("Open objections:", ...objections.map(formatObjectionLine));
         if (p.verification)
             parts.push(`Global model review: ${p.verification.value.verdict} — ${p.verification.value.summary}`);
         parts.push(p.phase === "accepted" ? "Human acceptance recorded. This does not imply a formal proof certificate." : "No final human acceptance is recorded for the current argument.");
@@ -49,7 +59,10 @@ export function markdown(w: Workbench, theoryEntries: readonly TheoryEntry[] = [
         output += `## Explicit assumptions\n\n${p.assumptions.map(x => `- ${x}`).join("\n") || "See the exact target statement; no additional assumptions declared."}\n\n## Current proof draft\n\n${draft(p) || "No proof draft yet."}\n\n`;
         output += `## Section audit\n\n${p.plan?.sections.map(task => {
             const item = p.sections[task.id]!;
-            return `### ${task.id}\n\nTask: ${task.task}\n\nStatus: ${item.status}; attempts: ${item.attempts}\n\nGaps: ${item.candidate?.value.gaps.join("; ") || "None reported (not a guarantee)"}\n\n${item.candidate?.objections.map(o => `- ${o.id}: ${o.reason}`).join("\n") ?? ""}`;
+            const mot = item.candidate?.value.motivation;
+            const motBlock = mot ? `\n\nMotivation — Key idea: ${mot.keyIdea}. Why this move: ${mot.whyThisMove}.${mot.rejectedNaive ? ` Rejected naive attempt: ${mot.rejectedNaive}.` : ""}${mot.generalizationHint ? ` Generalization hint: ${mot.generalizationHint}.` : ""}` : "";
+            const steerBlock = item.steering?.length ? `\n\nHuman steering: ${item.steering.map(n => n.text).join(" | ")}` : "";
+            return `### ${task.id}\n\nTask: ${task.task}\n\nStatus: ${item.status}; author: ${sectionAuthor(item)}${item.pinned ? " (pinned)" : ""}; attempts: ${item.attempts}\n\nGaps: ${item.candidate?.value.gaps.join("; ") || "None reported (not a guarantee)"}${motBlock}${steerBlock}\n\n${item.candidate?.objections.map(formatObjectionLine).join("\n") ?? ""}`;
         }).join("\n\n") ?? "No sections."}\n\n`;
         output += `## Research knowledge\n\n${p.knowledge.map(k => `### ${k.kind}: ${k.id}\n\n${k.statement}\n\nHypotheses: ${k.hypotheses.join("; ") || "None specified"}\n\nEvidence status: ${k.status}\n\nSources: ${k.sources.join(", ")}\n\nCaveats: ${k.caveats.join("; ") || "None supplied"}`).join("\n\n")}\n\n`;
         output += `## Previous attempts\n\n${p.archives.map(a => `### Round ${a.round}: ${a.problem}\n\n${a.draft || a.strategy?.value.mechanism || "No draft"}\n\nReview: ${a.verification?.value.summary ?? "Not globally reviewed"}`).join("\n\n")}\n\n`;

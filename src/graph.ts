@@ -72,7 +72,11 @@ export function reviseGraph(old: ProofPlan, next: ProofPlan, progress: Record<st
         const before = progress[s.id];
         if (before && !affected.has(s.id))
             return [s.id, structuredClone(before)];
-        return [s.id, { ...emptyProgress(), previous: before ? [...before.previous, ...(before.candidate ? [before.candidate] : [])] : [] }];
+        return [s.id, {
+            ...emptyProgress(),
+            previous: before ? [...before.previous, ...(before.candidate ? [before.candidate] : [])] : [],
+            ...(before?.steering?.length ? { steering: structuredClone(before.steering) } : {}),
+        }];
     }));
 }
 export function frontier(plan: ProofPlan, progress: Record<string, Progress>): string[] {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, serious, type ResearchState, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
+import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, serious, type ResearchState, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
 import { validatePlan, emptyProgress, frontier, reviseGraph } from "./graph.ts";
 import { StageRunner } from "./tree.ts";
 import { throwIfAborted } from "./inference.ts";
@@ -81,7 +81,7 @@ export class ProofEngine {
     constructor(readonly state: ResearchState, readonly runner: StageRunner, readonly checkpoint: (state: ResearchState) => Promise<void> = async () => { }, readonly activeTheory: readonly CompactTheoryEntry[] = []) { }
     private context() {
         const s = this.state;
-        return { problem: s.problem, assumptions: s.assumptions, knowledge: s.knowledge, ...(this.activeTheory.length ? { activeTheory: this.activeTheory } : {}), strategy: s.strategy, gate: s.gate, plan: s.plan,
+        return { problem: s.problem, assumptions: s.assumptions, knowledge: s.knowledge, ...(this.activeTheory.length ? { activeTheory: this.activeTheory } : {}), ...(captureMotivationFor(s.config) ? { captureMotivation: true } : {}), strategy: s.strategy, gate: s.gate, plan: s.plan,
             previousAttempt: s.archives.at(-1) ?? null, globalReview: s.verification, round: s.round };
     }
     private async curate(start: number): Promise<void> {
@@ -174,6 +174,7 @@ export class ProofEngine {
                             progress.previous.push(progress.candidate);
                         const candidate = await this.runner.run("section", PROMPTS.section, { ...this.context(), assigned: task,
                             dependencies: task.dependsOn.map(d => ({ task: s.plan!.sections.find(t => t.id === d), solution: s.sections[d]!.candidate })),
+                            ...(progress.steering?.length ? { steering: progress.steering } : {}),
                             priorSection: progress.candidate ?? progress.previous.at(-1) ?? null }, SectionSchema, { inheritedObjections: [...(progress.candidate?.objections ?? progress.previous.at(-1)?.objections ?? []), ...(s.verification?.objections.filter(o => o.sections.includes(id)) ?? [])], validate: value => {
                                 if (value.usedDependencies.some(d => !task.dependsOn.includes(d)))
                                     throw new Error("Section used an undeclared dependency");
@@ -182,6 +183,8 @@ export class ProofEngine {
                             } });
                         throwIfAborted(this.runner.broker.signal);
                         progress.candidate = candidate;
+                        progress.author = progress.steering?.length ? "co-authored" : "model";
+                        progress.pinned = false;
                         progress.status = candidate.value.status === "complete" && !candidate.value.gaps.length && !serious(candidate.objections) ? "accepted" : "failed";
                         progress.failure = progress.status === "failed" ? "Incomplete section or unresolved local objection" : null;
                     }));
@@ -213,7 +216,7 @@ export class ProofEngine {
                         inheritedObjections: s.verification?.objections ?? [],
                     });
                     const v = s.verification.value;
-                    const central = [...v.defects, ...s.verification.objections].some(d => ["target", "strategy"].includes(d.scope) && d.severity !== "minor");
+                    const central = v.defects.some(d => ["target", "strategy"].includes(d.scope) && d.severity !== "minor") || s.verification.objections.some(o => ["target", "strategy"].includes(o.scope) && o.severity !== "minor" && o.humanDisposition?.kind !== "override");
                     const clean = v.verdict === "accept" && !v.defects.some(d => d.severity !== "minor") && !serious(s.verification.objections);
                     if (clean)
                         s.phase = "awaiting-acceptance";

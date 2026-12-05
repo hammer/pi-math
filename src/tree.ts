@@ -36,8 +36,9 @@ export class StageRunner {
                 return { id: reviewId, review: judgment };
             }));
             // A discharge needs explicit agreement by every independent reviewer.
+            // Human-overridden objections remain visibly preserved in the ledger (non-destructive).
             const resolved = new Set(reviews[0]!.review.resolved.map(r => r.id).filter(id => reviews.every(r => r.review.resolved.some(x => x.id === id))));
-            const objections = all.filter(o => !resolved.has(o.id));
+            const objections = all.filter(o => o.humanDisposition?.kind === "override" || !resolved.has(o.id));
             for (const r of reviews) {
                 for (const [i, issue] of r.review.issues.entries())
                     objections.push({ ...issue, id: `${r.id}-issue-${i}`, source: r.id });
@@ -45,7 +46,7 @@ export class StageRunner {
                     objections.push({ id: `${r.id}-verdict`, source: r.id, claim: "Reviewer did not accept this artifact", reason: r.review.summary, severity: "major", scope: "artifact", sections: [] });
             }
             for (const o of objections)
-                if (o.scope === "target" || options.preserveAllObjections)
+                if (o.scope === "target" || o.source === "human" || o.humanDisposition?.kind === "override" || options.preserveAllObjections)
                     targetObjections.set(o.id, o);
             const result: Bundle<T> = { id, value, objections, reviews, parents };
             this.artifacts.push(result);
