@@ -6,6 +6,7 @@ import { draft } from "./proof.ts";
 import { formatExpr } from "./expressions.ts";
 import { loadAllTheory, type TheoryEntry } from "./theory.ts";
 import { sectionAuthor, type Objection } from "./schema.ts";
+import { buildCollaborationCard, extractReviewCone, formatReviewCone, renderBlueprint, renderCollaborationCardMarkdown } from "./audit.ts";
 function formatObjectionLine(o: Objection): string {
     const tag = o.humanDisposition ? ` [HUMAN ${o.humanDisposition.kind.toUpperCase()}: ${o.humanDisposition.argument}]` : "";
     return `- [${o.severity}] ${o.id}: ${o.claim} — ${o.reason}${tag}`;
@@ -84,19 +85,30 @@ export function latex(w: Workbench): string {
     const p = w.proof;
     return `\\documentclass{article}\n\\usepackage{amsmath,amssymb}\n\\begin{document}\n\\section*{Pi Math research draft}\nThis is a research draft. Evidence and review status are in the accompanying dossier.\n\n${texEscape(p?.problem ?? "No proof target")}\n\n${p?.plan?.sections.map(s => `\\section{${texEscape(s.title)}}\n${p.sections[s.id]?.candidate?.value.body ?? texEscape("Unfinished: " + s.task)}`).join("\n\n") ?? ""}\n\\end{document}\n`;
 }
-export async function exportWorkbench(store: ObjectStore, w: Workbench, write: (path: string, text: string) => Promise<void> = async (path, text) => { await writeFile(path, text, { flag: "wx", mode: 0o600 }); }): Promise<string> {
+export async function exportWorkbench(store: ObjectStore, w: Workbench, write: (path: string, text: string) => Promise<void> = async (path, text) => { await writeFile(path, text, { flag: "wx", mode: 0o600 }); }, options: { blueprint?: boolean | undefined; card?: boolean | undefined } = {}): Promise<string> {
     await store.initialize();
     const dir = await mkdtemp(join(store.root, "export-"));
     const load = async (refs: string[]) => Promise.all(refs.map(async (key) => ({ hash: key, value: await store.get(key) })));
     const theoryEntries = await loadAllTheory(store, w);
+    const cone = extractReviewCone(w, theoryEntries);
+    const card = buildCollaborationCard(w, theoryEntries, cone);
     const dossier = {
         version: 2, state: w, audit: await load(w.audit), artifacts: await load(w.artifacts),
         evidence: await load(w.evidence), pastRuns: await load(w.pastRuns),
         theory: theoryEntries.map(entry => ({ hash: w.theory[entry.id]!, value: entry })),
         abstractions: await load(w.abstractions),
+        reviewCone: cone,
+        collaborationCard: card,
     };
     await write(join(dir, "research.json"), JSON.stringify(dossier, null, 2));
     await write(join(dir, "research.md"), markdown(w, theoryEntries));
     await write(join(dir, "proof.tex"), latex(w));
+    await write(join(dir, "review-cone.md"), formatReviewCone(cone) + "\n");
+    if (options.blueprint || (!options.blueprint && !options.card))
+        await write(join(dir, "blueprint.md"), renderBlueprint(w, theoryEntries, cone));
+    if (options.card || (!options.blueprint && !options.card)) {
+        await write(join(dir, "collaboration-card.md"), renderCollaborationCardMarkdown(card));
+        await write(join(dir, "collaboration-card.json"), JSON.stringify(card, null, 2));
+    }
     return dir;
 }

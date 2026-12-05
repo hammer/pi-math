@@ -18,6 +18,7 @@ import { ModelPolicy, HeuristicPolicy } from "./policies.ts";
 import { emptyWorkbench, parseWorkbench, restoreWorkbench, SettingsSchema, WORKBENCH_TYPE_V2, isWorkbenchEntry, type Workbench } from "./workbench.ts";
 import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry, formatTheoryList, loadActiveTheory, loadAllTheory, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, recordTheoryReuse, syncDiscoveryDefinitions, TheoryEntrySchema, unpinTheoryEntry } from "./theory.ts";
 import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, parseLockedEditFile, readProjectText, steerSection, togglePinSection } from "./coauthor.ts";
+import { alignNode, extractReviewCone, formatReviewCone } from "./audit.ts";
 import { summary, exportWorkbench } from "./export.ts";
 import { presetMenu } from "./presets.ts";
 import { setupPreset, setupMessage, doctor, doctorMessage, probe, PROBE_NOTICE } from "./onboarding.ts";
@@ -31,6 +32,7 @@ const HELP = `/math setup [preset] [--apply] — choose hosted or local models; 
 /math reexplore <reason> | amend <new target> | retry <reason>
 /math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [<text>] — co-author or steer
 /math object <list|add|respond|override> ... — non-destructive objection ledger interaction
+/math audit [cone [id]|align <id> <reason>|dispute <id> <reason>] — semantic review cone & alignment
 /math dataset <JSON path> — load a discovery environment
 /math discover [run] — one discovery cycle, or a bounded episode
 /math use-conjecture — start a proof project from the last conjecture
@@ -38,7 +40,7 @@ const HELP = `/math setup [preset] [--apply] — choose hosted or local models; 
 /math theory [list|show|add|promote|pin|unpin|deprecate] — manage persistent theory & active working set
 /math config [JSON path] — inspect or load settings
 /math profile compact | paper — select aggregation size
-/math export — export Markdown, LaTeX and complete JSON audit
+/math export [--blueprint] [--card] — export dossier, living blueprint and Collaboration Card
 /math cancel — cancel current research work`;
 export async function readProjectJson(cwd: string, path: string): Promise<unknown> {
     const cleaned = path.trim().replace(/^@/, "").replace(/^"(.*)"$/, "$1");
@@ -444,6 +446,24 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             }
                             throw new Error("Use /math object <list|add|respond|override> ...");
                         }
+                        case "audit": {
+                            const [sub = "cone", targetId, ...tail] = pieces, reason = tail.join(" ").trim();
+                            const entries = await loadAllTheory(store!, w);
+                            if (sub === "cone") {
+                                const cone = extractReviewCone(w, entries, { targetId });
+                                show(formatReviewCone(cone));
+                                return;
+                            }
+                            if (sub === "align" || sub === "dispute") {
+                                if (!targetId || !reason)
+                                    throw new Error(`Use /math audit ${sub} <nodeId> <reason>`);
+                                const rec = alignNode(w, entries, targetId, reason, sub === "align" ? "human-aligned" : "disputed");
+                                await save(ctx);
+                                show(`Recorded ${rec.status} on ${rec.targetId} (hash ${rec.contentHash.slice(0, 12)}).\n${formatReviewCone(extractReviewCone(w, entries))}`);
+                                return;
+                            }
+                            throw new Error("Use /math audit [cone [id]|align <id> <reason>|dispute <id> <reason>]");
+                        }
                         case "dataset":
                             await importDataset(ctx, rest);
                             break;
@@ -563,7 +583,9 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             await save(ctx);
                             break;
                         case "export": {
-                            const dir = await exportWorkbench(store!, w, async (path, text) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 })));
+                            if (pieces.some(f => !["--blueprint", "--card"].includes(f)))
+                                throw new Error("Use /math export [--blueprint] [--card]");
+                            const dir = await exportWorkbench(store!, w, async (path, text) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 })), { blueprint: pieces.includes("--blueprint"), card: pieces.includes("--card") });
                             show(`Research dossier exported to ${dir}`);
                             return;
                         }
