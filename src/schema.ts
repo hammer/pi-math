@@ -82,7 +82,7 @@ export const RevisionSchema = z.object({
 }).strict();
 export type Revision = z.infer<typeof RevisionSchema>;
 export const KnowledgeSchema = z.object({
-    id: Id, kind: z.enum(["lemma", "failure", "reference", "observation"]),
+    id: Id, kind: z.enum(["lemma", "failure", "reference", "observation", "definition", "abstraction", "interface", "analogy", "obstruction"]),
     statement: Text, hypotheses: Strings,
     status: z.enum(["unverified", "model-reviewed", "computed", "human-reviewed"]),
     sources: Strings.min(1), caveats: Strings,
@@ -109,6 +109,7 @@ export function generationFor(config: Config, role: string): Generation {
 }
 export const ConfigSchema = z.object({
     widths: z.array(z.number().int().min(1).max(128)).min(1).max(8).default([4, 2, 1]),
+    abstractionWidths: z.array(z.number().int().min(1).max(128)).min(1).max(8).optional(),
     sampleSize: z.number().int().min(1).max(128).default(3),
     reviewers: z.number().int().min(1).max(4).default(1),
     concurrency: z.number().int().min(1).max(16).default(3),
@@ -123,9 +124,25 @@ export const ConfigSchema = z.object({
     models: z.record(z.string(), z.object({ provider: Text, id: Text }).strict()).default({}),
     generation: z.record(z.string(), GenerationSchema).default({}),
     localOnly: z.boolean().default(false),
-}).strict().refine(c => c.widths.at(-1) === 1, "The aggregation tree must end in one root");
+    captureMotivation: z.boolean().optional(),
+    maxActiveTheory: z.number().int().min(1).max(24).optional(),
+}).strict()
+    .refine(c => c.widths.at(-1) === 1, "The aggregation tree must end in one root")
+    .refine(c => !c.abstractionWidths || c.abstractionWidths.at(-1) === 1, "The abstraction aggregation tree must end in one root");
 export type Config = z.infer<typeof ConfigSchema>;
 export const DEFAULT_CONFIG = ConfigSchema.parse({});
+/** Runtime defaults resolved at dispatch so presets and v1 checkpoints remain unchanged. */
+export function abstractionWidthsFor(config: Config): number[] {
+    if (config.abstractionWidths)
+        return [...config.abstractionWidths];
+    return config.widths.length === 1 && config.widths[0] === 1 ? [1] : [2, 1];
+}
+export function captureMotivationFor(config: Config): boolean {
+    return config.captureMotivation ?? true;
+}
+export function maxActiveTheoryFor(config: Config): number {
+    return config.maxActiveTheory ?? 12;
+}
 export const ProgressSchema = z.object({
     status: z.enum(["pending", "accepted", "failed"]),
     attempts: z.number().int().nonnegative(),
@@ -152,7 +169,7 @@ export const StateSchema = z.object({
         verification: bundleSchema(VerificationSchema).nullable(),
     }).strict()),
     decisions: z.array(z.object({
-        kind: z.enum(["route", "plan", "accept", "amend", "retry", "reexplore", "premise"]),
+        kind: z.enum(["route", "plan", "accept", "amend", "retry", "reexplore", "premise", "edit", "steer", "objection", "align", "theory"]),
         artifactHash: Text, reason: Text, at: Text,
     }).strict()),
     failure: z.string().nullable(),

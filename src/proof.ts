@@ -6,6 +6,7 @@ import { StageRunner } from "./tree.ts";
 import { throwIfAborted } from "./inference.ts";
 import { hash } from "./store.ts";
 import { PROMPTS } from "./prompts.ts";
+import type { CompactTheoryEntry } from "./theory.ts";
 export function newResearch(problem: string, assumptions: string[] = [], config: Partial<Config> = {}): ResearchState {
     return StateSchema.parse({ version: 1, id: randomUUID(), revision: 0, createdAt: new Date().toISOString(), problem, assumptions,
         phase: "explore", round: 0, config: ConfigSchema.parse(config), strategy: null, gate: null, plan: null, sections: {}, verification: null,
@@ -77,10 +78,10 @@ export function addKnowledge(state: ResearchState, knowledge: Knowledge): void {
     state.revision++;
 }
 export class ProofEngine {
-    constructor(readonly state: ResearchState, readonly runner: StageRunner, readonly checkpoint: (state: ResearchState) => Promise<void> = async () => { }) { }
+    constructor(readonly state: ResearchState, readonly runner: StageRunner, readonly checkpoint: (state: ResearchState) => Promise<void> = async () => { }, readonly activeTheory: readonly CompactTheoryEntry[] = []) { }
     private context() {
         const s = this.state;
-        return { problem: s.problem, assumptions: s.assumptions, knowledge: s.knowledge, strategy: s.strategy, gate: s.gate, plan: s.plan,
+        return { problem: s.problem, assumptions: s.assumptions, knowledge: s.knowledge, ...(this.activeTheory.length ? { activeTheory: this.activeTheory } : {}), strategy: s.strategy, gate: s.gate, plan: s.plan,
             previousAttempt: s.archives.at(-1) ?? null, globalReview: s.verification, round: s.round };
     }
     private async curate(start: number): Promise<void> {

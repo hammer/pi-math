@@ -9,13 +9,14 @@ import { Broker } from "./inference.ts";
 import { StageRunner } from "./tree.ts";
 import { ObjectStore, hash } from "./store.ts";
 import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, humanDecision } from "./proof.ts";
-import { ConfigSchema, KnowledgeSchema } from "./schema.ts";
+import { ConfigSchema, KnowledgeSchema, maxActiveTheoryFor } from "./schema.ts";
 import { DiscoveryEngine, newDiscovery, parseDataset, assess, checkedFeedback } from "./discovery.ts";
 import { parseExpr, formatExpr, canonical } from "./expressions.ts";
 import { AlgebraProver } from "./certificate.ts";
 import { LeanProver } from "./lean.ts";
 import { ModelPolicy, HeuristicPolicy } from "./policies.ts";
-import { emptyWorkbench, parseWorkbench, restoreWorkbench, SettingsSchema, WORKBENCH_TYPE, type Workbench } from "./workbench.ts";
+import { emptyWorkbench, parseWorkbench, restoreWorkbench, SettingsSchema, WORKBENCH_TYPE_V2, isWorkbenchEntry, type Workbench } from "./workbench.ts";
+import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry, formatTheoryList, loadActiveTheory, loadAllTheory, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, recordTheoryReuse, syncDiscoveryDefinitions, TheoryEntrySchema, unpinTheoryEntry } from "./theory.ts";
 import { summary, exportWorkbench } from "./export.ts";
 import { presetMenu } from "./presets.ts";
 import { setupPreset, setupMessage, doctor, doctorMessage, probe, PROBE_NOTICE } from "./onboarding.ts";
@@ -31,6 +32,7 @@ const HELP = `/math setup [preset] [--apply] — choose hosted or local models; 
 /math discover [run] — one discovery cycle, or a bounded episode
 /math use-conjecture — start a proof project from the last conjecture
 /math premise <reason> — promote the last machine-checked conjecture to a premise
+/math theory [list|show|add|promote|pin|unpin|deprecate] — manage persistent theory & active working set
 /math config [JSON path] — inspect or load settings
 /math profile compact | paper — select aggregation size
 /math export — export Markdown, LaTeX and complete JSON audit
@@ -66,7 +68,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
         const job = (async () => {
             try {
                 w = await restoreWorkbench(destination, branch);
-                const entry = [...branch].reverse().find(e => e.type === "custom" && e.customType === WORKBENCH_TYPE);
+                const entry = [...branch].reverse().find(isWorkbenchEntry);
                 lastCheckpoint = entry ? join(destination.root, "objects", `${(entry as {
                     data: {
                         hash: string;
@@ -100,7 +102,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
             const key = await destination.put(snapshot);
             if (expectedEpoch !== epoch)
                 throw new Error("Research session changed during checkpoint");
-            pi.appendEntry(WORKBENCH_TYPE, { version: 1, hash: key });
+            pi.appendEntry(WORKBENCH_TYPE_V2, { version: 2, hash: key });
             lastCheckpoint = join(destination.root, "objects", `${key}.json`);
             status(ctx);
         });
@@ -146,8 +148,11 @@ export default function mathExtension(pi: ExtensionAPI): void {
     async function proofWork(ctx: ExtensionContext, signal: AbortSignal, all: boolean) {
         if (!w.proof)
             throw new Error("Start a proof project first");
+        const activeEntries = await loadActiveTheory(store!, w);
+        for (const entry of activeEntries)
+            await recordTheoryReuse(store!, w, entry.id, { kind: "cited", runId: w.proof.id });
         const calls = broker(ctx, signal), runner = new StageRunner(calls, calls.config, async (artifact) => { w.artifacts.push(await store!.put(artifact)); await save(ctx); });
-        const engine = new ProofEngine(w.proof, runner, () => save(ctx));
+        const engine = new ProofEngine(w.proof, runner, () => save(ctx), activeEntries.map(compactTheoryEntry));
         try {
             if (all)
                 await engine.run();
@@ -166,6 +171,8 @@ export default function mathExtension(pi: ExtensionAPI): void {
         const engine = new DiscoveryEngine(w.discovery, policy, prover(), signal);
         do {
             await engine.step();
+            if (w.discovery.definitions.length)
+                await syncDiscoveryDefinitions(store!, w, w.discovery.definitions, w.discovery.id, hash(w.discovery.rounds.at(-1) ?? w.discovery.id));
             await save(ctx);
         } while (all && w.discovery.status === "active");
     }
@@ -296,6 +303,8 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             if (w.proof?.phase !== "awaiting-acceptance")
                                 throw new Error("A complete global review is required before acceptance");
                             approve(w.proof, rest);
+                            for (const entryId of w.activeTheory)
+                                await recordTheoryReuse(store!, w, entryId, { kind: "accepted", runId: w.proof.id });
                             await save(ctx);
                             break;
                         case "amend":
@@ -351,6 +360,77 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             w.humanEvents.push({ action: "promote-premise", reason: rest, at: new Date().toISOString(), artifactHash: hash(last) });
                             await save(ctx);
                             break;
+                        }
+                        case "theory": {
+                            const [sub = "list", targetId, ...tail] = pieces, detail = tail.join(" ").trim();
+                            if (sub === "list") {
+                                show(formatTheoryList(await loadAllTheory(store!, w), w.activeTheory));
+                                return;
+                            }
+                            if (sub === "show") {
+                                if (!targetId) throw new Error("Use /math theory show <id>");
+                                const entry = await loadTheoryEntry(store!, w, targetId);
+                                show(formatTheoryEntry(entry, w.activeTheory.includes(entry.id)));
+                                return;
+                            }
+                            if (sub === "add") {
+                                if (!targetId) throw new Error("Use /math theory add <JSON path>");
+                                const raw = await readProjectJson(ctx.cwd, [targetId, ...tail].join(" ")) as Record<string, unknown>;
+                                const now = new Date().toISOString();
+                                const entry = TheoryEntrySchema.parse({
+                                    version: 1,
+                                    witnesses: [],
+                                    nonExamples: [],
+                                    instantiations: [],
+                                    evidenceClass: "proposed",
+                                    status: "candidate",
+                                    derivedFrom: [],
+                                    dependsOn: [],
+                                    caveats: [],
+                                    reuse: emptyReuse(),
+                                    createdAt: now,
+                                    updatedAt: now,
+                                    ...raw,
+                                });
+                                if (entry.status !== "candidate")
+                                    throw new Error("Imported theory entries must start as candidate; use /math theory promote to activate");
+                                const key = await putTheoryEntry(store!, w, entry);
+                                w.humanEvents.push({ action: "add-theory", reason: `Added candidate ${entry.id}`, at: now, artifactHash: key });
+                                await save(ctx);
+                                show(formatTheoryEntry(entry, false));
+                                return;
+                            }
+                            if (sub === "promote") {
+                                if (!targetId || !detail) throw new Error("Use /math theory promote <id> <reason>");
+                                const { entry } = await promoteTheoryEntry(store!, w, targetId, detail);
+                                await save(ctx);
+                                show(formatTheoryEntry(entry, w.activeTheory.includes(entry.id)));
+                                return;
+                            }
+                            if (sub === "pin") {
+                                if (!targetId) throw new Error("Use /math theory pin <id>");
+                                const cfg = w.proof?.config ?? w.settings.inference;
+                                const entry = await pinTheoryEntry(store!, w, targetId, maxActiveTheoryFor(cfg));
+                                await save(ctx);
+                                show(formatTheoryEntry(entry, true));
+                                return;
+                            }
+                            if (sub === "unpin") {
+                                if (!targetId) throw new Error("Use /math theory unpin <id>");
+                                if (!unpinTheoryEntry(w, targetId))
+                                    throw new Error(`Theory entry ${targetId} is not currently pinned`);
+                                await save(ctx);
+                                show(`Unpinned ${targetId} from active working set.`);
+                                return;
+                            }
+                            if (sub === "deprecate") {
+                                if (!targetId || !detail) throw new Error("Use /math theory deprecate <id> <reason>");
+                                const { entry } = await deprecateTheoryEntry(store!, w, targetId, detail);
+                                await save(ctx);
+                                show(formatTheoryEntry(entry, false));
+                                return;
+                            }
+                            throw new Error("Use /math theory [list|show|add|promote|pin|unpin|deprecate]");
                         }
                         case "config":
                             if (!rest) {
