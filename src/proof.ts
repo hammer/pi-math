@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, serious, type ResearchState, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
+import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, formatZodError, serious, type ResearchState, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
 import { validatePlan, emptyProgress, frontier, reviseGraph } from "./graph.ts";
 import { StageRunner } from "./tree.ts";
 import { throwIfAborted } from "./inference.ts";
@@ -89,10 +89,18 @@ export class ProofEngine {
         const schema = z.object({ entries: z.array(KnowledgeSchema.omit({ id: true, status: true })).max(12) }).strict();
         const result = await this.runner.broker.ask("curator", PROMPTS.curate, { problem: this.state.problem, artifacts }, schema);
         const ids = new Set(artifacts.map(a => a.id));
+        const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
         for (const entry of result.entries) {
             if (entry.sources.some(s => !ids.has(s)))
                 throw new Error("Curator cited an unknown artifact");
-            this.state.knowledge.push({ ...entry, id: `k-${randomUUID()}`, status: "unverified" });
+            const existing = this.state.knowledge.find(k => k.kind === entry.kind && norm(k.statement) === norm(entry.statement));
+            if (existing) {
+                existing.sources = [...new Set([...existing.sources, ...entry.sources])].slice(0, 100);
+                existing.hypotheses = [...new Set([...existing.hypotheses, ...entry.hypotheses])].slice(0, 100);
+                existing.caveats = [...new Set([...existing.caveats, ...entry.caveats])].slice(0, 100);
+            }
+            else
+                this.state.knowledge.push({ ...entry, id: `k-${randomUUID()}`, status: "unverified" });
         }
     }
     async step(): Promise<ResearchState> {
@@ -172,10 +180,17 @@ export class ProofEngine {
                         progress.attempts++;
                         if (progress.candidate)
                             progress.previous.push(progress.candidate);
+                        const inheritedMap = new Map<string, typeof s.knowledge extends never ? never : NonNullable<typeof progress.pendingObjections>[number]>();
+                        for (const o of [
+                            ...(progress.pendingObjections ?? []),
+                            ...(progress.candidate?.objections ?? progress.previous.at(-1)?.objections ?? []),
+                            ...(s.verification?.objections.filter(o => o.sections.includes(id)) ?? []),
+                        ])
+                            inheritedMap.set(o.id, o);
                         const candidate = await this.runner.run("section", PROMPTS.section, { ...this.context(), assigned: task,
                             dependencies: task.dependsOn.map(d => ({ task: s.plan!.sections.find(t => t.id === d), solution: s.sections[d]!.candidate })),
                             ...(progress.steering?.length ? { steering: progress.steering } : {}),
-                            priorSection: progress.candidate ?? progress.previous.at(-1) ?? null }, SectionSchema, { inheritedObjections: [...(progress.candidate?.objections ?? progress.previous.at(-1)?.objections ?? []), ...(s.verification?.objections.filter(o => o.sections.includes(id)) ?? [])], validate: value => {
+                            priorSection: progress.candidate ?? progress.previous.at(-1) ?? null }, SectionSchema, { inheritedObjections: [...inheritedMap.values()], validate: value => {
                                 if (value.usedDependencies.some(d => !task.dependsOn.includes(d)))
                                     throw new Error("Section used an undeclared dependency");
                                 if (!sameAssumptions(value.assumptions, s.assumptions))
@@ -183,6 +198,7 @@ export class ProofEngine {
                             } });
                         throwIfAborted(this.runner.broker.signal);
                         progress.candidate = candidate;
+                        delete progress.pendingObjections;
                         progress.author = progress.steering?.length ? "co-authored" : "model";
                         progress.pinned = false;
                         progress.status = candidate.value.status === "complete" && !candidate.value.gaps.length && !serious(candidate.objections) ? "accepted" : "failed";
@@ -192,7 +208,7 @@ export class ProofEngine {
                         if (r.status === "rejected") {
                             const p = s.sections[eligible[i]!]!;
                             p.status = "failed";
-                            p.failure = String(r.reason);
+                            p.failure = r.reason instanceof z.ZodError ? formatZodError(r.reason) : r.reason instanceof Error ? r.reason.message : String(r.reason);
                         }
                     if (Object.values(s.sections).every(p => p.status === "accepted"))
                         s.phase = "verify";
@@ -255,7 +271,7 @@ export class ProofEngine {
             }
         }
         catch (error) {
-            s.failure = error instanceof Error ? error.message : String(error);
+            s.failure = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : String(error);
             throw error;
         }
         finally {

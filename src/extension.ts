@@ -1,15 +1,16 @@
 import { Type } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { withFileMutationQueue, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { resolve, relative, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { PiWorker } from "./adapter.ts";
+import { z } from "zod";
+import { isLoopback, PiWorker } from "./adapter.ts";
 import { Broker } from "./inference.ts";
 import { StageRunner } from "./tree.ts";
 import { ObjectStore, hash } from "./store.ts";
 import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, humanDecision } from "./proof.ts";
-import { ConfigSchema, KnowledgeSchema, maxActiveTheoryFor } from "./schema.ts";
+import { ConfigSchema, formatZodError, KnowledgeSchema, maxActiveTheoryFor, resolveIdPrefix } from "./schema.ts";
 import { DiscoveryEngine, newDiscovery, parseDataset, assess, checkedFeedback, promoteDiscoveryDefinition } from "./discovery.ts";
 import { parseExpr, formatExpr, canonical } from "./expressions.ts";
 import { AlgebraProver } from "./certificate.ts";
@@ -20,30 +21,46 @@ import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry
 import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, parseLockedEditFile, readProjectText, steerSection, togglePinSection } from "./coauthor.ts";
 import { alignNode, extractReviewCone, formatReviewCone } from "./audit.ts";
 import { formatGeneralizationSummary, formatRefactorSummary, formatUnificationSummary, generalizeProof, recordGeneralizationInWorkbench, recordRefactorInWorkbench, recordUnificationInWorkbench, refactorProof, resolveUnificationTargets, unifyArtifacts } from "./abstract.ts";
-import { summary, exportWorkbench } from "./export.ts";
+import { summary, formatShow, exportWorkbench } from "./export.ts";
 import { presetMenu } from "./presets.ts";
 import { setupPreset, setupMessage, doctor, doctorMessage, probe, PROBE_NOTICE } from "./onboarding.ts";
-const HELP = `/math setup [preset] [--apply] — choose hosted or local models; preview before applying
-/math doctor [--probe] [--json] — check settings; optional two-request synthetic test
-/math start <question> — start a proof project
-/math status — inspect current work and objections
-/math step | run — advance once, or until a human gate/budget
-/math approve [reason] — approve the displayed route or plan
-/math accept <reason> — record human acceptance after global review
-/math reexplore <reason> | amend <new target> | retry <reason>
-/math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [<text>] — co-author or steer
-/math object <list|add|respond|override> ... — non-destructive objection ledger interaction
-/math audit [cone [id]|align <id> <reason>|dispute <id> <reason>] — semantic review cone & alignment
-/math dataset <JSON path> — load a discovery environment
-/math discover [run] — one discovery cycle, or a bounded episode
-/math use-conjecture — start a proof project from the last conjecture
-/math premise <reason> — promote the last machine-checked conjecture to a premise
-/math theory [list|show|add|promote|pin|unpin|deprecate] — manage persistent theory & active working set
-/math abstract <generalize|refactor|unify <ref1> <ref2> ...> — vertical digestion & cross-problem anti-unification
-/math config [JSON path] — inspect or load settings
-/math profile compact | paper — select aggregation size
-/math export [--blueprint] [--card] — export dossier, living blueprint and Collaboration Card
-/math cancel — cancel current research work`;
+const HELP = `Pi Math commands:
+
+Setup & diagnostics:
+  /math setup [preset|current-model] [--apply] — choose hosted, local, or active Pi model; preview before applying
+  /math doctor [--probe] [--json] — check settings; optional two-request synthetic test
+
+Proof loop:
+  /math start <question> — start a proof project (archives current proof to past runs)
+  /math status — inspect current work, gates, objections, and review-cone alignment
+  /math show [route|plan|section <id>|draft] — inspect full route, plan, section, or draft inline
+  /math step | run — advance once, or until a human gate or budget
+  /math approve [reason] — approve the displayed route or plan
+  /math accept <reason> — record human acceptance after global review
+  /math reexplore <reason> | amend <new target> | retry <reason>
+
+Co-authoring, objections & audit:
+  /math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [--force-rebase] [<text>] — co-author or steer
+  /math object <list|add|respond|override> ... — non-destructive objection ledger (supports unique ID prefixes)
+  /math audit [cone [id]|align <id> <reason>|dispute <id> <reason>] — semantic review cone & alignment
+
+Theory registry & abstraction:
+  /math theory [list|show|add|promote [--pin]|pin|unpin|deprecate] — manage persistent theory & active working set
+  /math abstract <generalize|refactor|unify <ref1> <ref2> ...> — vertical digestion & cross-problem anti-unification
+  /math runs — list archived proof/discovery runs and short hashes for /math abstract unify
+
+Conjecture discovery:
+  /math dataset <JSON path> — load a discovery environment
+  /math discover [run|promote-def <name> <reason>] — run discovery or promote a proposed definition
+  /math use-conjecture — start a proof project from the last conjecture
+  /math premise <reason> — promote the last machine-checked conjecture to a premise
+
+Sessions, config & export:
+  /math sessions | restore <hash> — list or recover checkpoints from .pi/math/
+  /math config [JSON path] — inspect or load settings (persisted as project defaults)
+  /math profile single | compact | paper — select aggregation size (2, 14, or 60 calls/stage)
+  /math export [--blueprint] [--card] — export dossier, living blueprint, and Collaboration Card
+  /math cancel — cancel current research work`;
 export async function readProjectJson(cwd: string, path: string): Promise<unknown> {
     const cleaned = path.trim().replace(/^@/, "").replace(/^"(.*)"$/, "$1");
     if (!cleaned)
@@ -59,8 +76,19 @@ export default function mathExtension(pi: ExtensionAPI): void {
     let w: Workbench = emptyWorkbench(), store: ObjectStore | null = null, loaded = false, epoch = 0, loading: Promise<void> | null = null;
     let controller: AbortController | null = null, running: Promise<unknown> | null = null;
     let saveTail: Promise<void> = Promise.resolve(), lastCheckpoint: string | null = null, restoreFailure: string | null = null;
+    let lastStatusText: string | null = null, activeProgress: string | null = null, warnedUnflushed = false;
     const show = (text: string) => pi.sendMessage({ customType: "pi-math", content: text, display: true });
-    function status(ctx: ExtensionContext) { ctx.ui.setStatus("pi-math", `Math: ${w.proof?.phase ?? w.discovery?.status ?? "idle"}${running ? " · working" : ""}`); }
+    function status(ctx: ExtensionContext) {
+        const next = `Math: ${w.proof?.phase ?? w.discovery?.status ?? "idle"}${activeProgress ? ` · ${activeProgress}` : running ? " · working" : ""}`;
+        if (next === lastStatusText)
+            return;
+        lastStatusText = next;
+        ctx.ui.setStatus("pi-math", next);
+    }
+    async function summaryWithTheory(): Promise<string> {
+        const entries = store && Object.keys(w.theory).length ? await loadAllTheory(store, w).catch(() => []) : [];
+        return summary(w, entries);
+    }
     async function load(ctx: ExtensionContext) {
         if (loading)
             await loading;
@@ -74,8 +102,16 @@ export default function mathExtension(pi: ExtensionAPI): void {
         restoreFailure = null;
         const job = (async () => {
             try {
-                w = await restoreWorkbench(destination, branch);
                 const entry = [...branch].reverse().find(isWorkbenchEntry);
+                w = await restoreWorkbench(destination, branch);
+                if (!entry) {
+                    const savedDefaults = await destination.loadDefaultSettings().catch(() => null);
+                    if (savedDefaults) {
+                        const parsed = SettingsSchema.safeParse(savedDefaults);
+                        if (parsed.success)
+                            w.settings = parsed.data;
+                    }
+                }
                 lastCheckpoint = entry ? join(destination.root, "objects", `${(entry as {
                     data: {
                         hash: string;
@@ -111,6 +147,23 @@ export default function mathExtension(pi: ExtensionAPI): void {
                 throw new Error("Research session changed during checkpoint");
             pi.appendEntry(WORKBENCH_TYPE_V2, { version: 2, hash: key });
             lastCheckpoint = join(destination.root, "objects", `${key}.json`);
+            const sm = ctx.sessionManager as { getSessionId?: () => string; getSessionFile?: () => string | undefined };
+            const sessionId = sm.getSessionId?.() ?? "session";
+            await destination.recordSessionHead({
+                sessionId,
+                hash: key,
+                target: snapshot.proof?.problem ?? snapshot.discovery?.dataset.description ?? null,
+                phase: snapshot.proof?.phase ?? snapshot.discovery?.status ?? "idle",
+                updatedAt: new Date().toISOString(),
+            }).catch(() => { });
+            const sessionFile = sm.getSessionFile?.();
+            if (sessionFile && !warnedUnflushed) {
+                const exists = await lstat(sessionFile).then(() => true, () => false);
+                if (!exists) {
+                    warnedUnflushed = true;
+                    ctx.ui.notify("Note: Pi has not flushed this session file to disk yet (Pi writes session files after the first assistant chat reply). Your checkpoints are backed up in .pi/math/sessions.json; use /math sessions and /math restore <hash> if needed.", "warning");
+                }
+            }
             status(ctx);
         });
         saveTail = pending.catch(() => { });
@@ -133,6 +186,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
         }
         finally {
             running = null;
+            activeProgress = null;
             controller = null;
             await saveTail;
             status(ctx);
@@ -144,11 +198,18 @@ export default function mathExtension(pi: ExtensionAPI): void {
     function result(text = summary(w)) { return { content: [{ type: "text" as const, text: text.length > 12000 ? text.slice(0, 12000) + `\n[Truncated. Full state: ${lastCheckpoint ?? "use /math export"}]` : text }], details: { checkpoint: lastCheckpoint } }; }
     function broker(ctx: ExtensionContext, signal: AbortSignal) {
         const cfg = w.proof?.config ?? w.settings.inference;
-        return new Broker(new PiWorker(ctx, cfg), cfg, async (record) => { w.audit.push(await store!.put(record)); await save(ctx); }, signal);
+        return new Broker(new PiWorker(ctx, cfg), cfg, async (record) => { w.audit.push(await store!.put(record)); await save(ctx); }, signal, (info) => {
+            activeProgress = `${info.role} (${info.call}/${info.maxCalls})`;
+            status(ctx);
+        });
     }
     async function replaceProof(ctx: ExtensionContext, problem: string, assumptions: string[] = []) {
         if (w.proof)
             w.pastRuns.push(await store!.put(w.proof));
+        // Clear proof-scoped alignment records so stale entries from the previous theorem never carry over; keep theory.* alignments.
+        for (const key of Object.keys(w.alignments))
+            if (!key.startsWith("theory."))
+                delete w.alignments[key];
         w.proof = newResearch(problem, assumptions, w.settings.inference);
         await save(ctx);
     }
@@ -258,15 +319,96 @@ export default function mathExtension(pi: ExtensionAPI): void {
                 }
                 if (command === "status") {
                     await load(ctx);
-                    show(summary(w));
+                    show(await summaryWithTheory());
+                    return;
+                }
+                if (command === "show") {
+                    await load(ctx);
+                    show(formatShow(w, pieces[0], pieces[1]));
+                    return;
+                }
+                if (command === "runs") {
+                    await load(ctx);
+                    if (!w.pastRuns.length) {
+                        show("No archived past runs in this session. Starting a new theorem with /math start archives the previous run here.");
+                        return;
+                    }
+                    const clip = (s: string, max = 110) => {
+                        const clean = s.replace(/\s+/g, " ").trim();
+                        if (clean.length <= max) return clean;
+                        const cut = clean.slice(0, max - 1);
+                        const sp = cut.lastIndexOf(" ");
+                        return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+                    };
+                    const rows = await Promise.all(w.pastRuns.map(async (h, i) => {
+                        try {
+                            const raw = await store!.get(h) as Record<string, unknown>;
+                            if (typeof raw?.problem === "string") {
+                                const phase = typeof raw.phase === "string" ? raw.phase : "unknown";
+                                return `${i + 1}. ${h.slice(0, 10)} [proof; ${phase}]: ${clip(raw.problem, 110)}`;
+                            }
+                            const desc = (raw?.dataset as { description?: string } | undefined)?.description ?? "Discovery run";
+                            const st = typeof raw?.status === "string" ? raw.status : "unknown";
+                            return `${i + 1}. ${h.slice(0, 10)} [discovery; ${st}]: ${clip(desc, 110)}`;
+                        }
+                        catch {
+                            return `${i + 1}. ${h.slice(0, 10)} [unreadable object]`;
+                        }
+                    }));
+                    show(`Archived past runs (${w.pastRuns.length}):\n${rows.join("\n")}\nUse /math abstract unify current <hash> to unify the current theorem with a past run.`);
+                    return;
+                }
+                if (command === "sessions") {
+                    await load(ctx);
+                    const heads = await store!.listSessionHeads();
+                    if (!heads.length) {
+                        show("No saved pi-math sessions found in .pi/math/sessions.json.");
+                        return;
+                    }
+                    const clip = (s: string, max = 100) => {
+                        const clean = s.replace(/\s+/g, " ").trim();
+                        if (clean.length <= max) return clean;
+                        const cut = clean.slice(0, max - 1);
+                        const sp = cut.lastIndexOf(" ");
+                        return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+                    };
+                    const lines = heads.map((h, i) => `${i + 1}. ${h.hash.slice(0, 10)} [${h.phase}] ${h.updatedAt} (session ${h.sessionId}): ${h.target ? clip(h.target, 100) : "(no active target)"}`);
+                    show(`Recoverable project checkpoints (${heads.length}):\n${lines.join("\n")}\nRestore one into this session branch with /math restore <hash>.`);
                     return;
                 }
                 await exclusive(ctx, async (signal) => {
                     switch (command) {
                         case "setup": {
-                            if (!rest) { show(presetMenu()); return; }
+                            if (!rest) { show(`${presetMenu()}\n- current-model — Use your currently selected Pi model (${ctx.model?.provider && ctx.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : "select via /model first"}) with single-branch [1] settings (2 calls/stage).`); return; }
                             const [id, ...flags] = pieces;
-                            if (flags.some(f => f !== "--apply")) throw new Error("Use /math setup <preset> [--apply]");
+                            if (flags.some(f => f !== "--apply")) throw new Error("Use /math setup <preset|current-model> [--apply]");
+                            if (id === "current-model") {
+                                if (!ctx.model?.provider || !ctx.model?.id)
+                                    throw new Error("No Pi model is currently selected. Select one with /model first, or choose a preset from /math setup.");
+                                const local = Boolean(ctx.model.baseUrl && isLoopback(ctx.model.baseUrl));
+                                const nextInference = ConfigSchema.parse({
+                                    ...w.settings.inference,
+                                    widths: [1],
+                                    sampleSize: 1,
+                                    reviewers: 1,
+                                    concurrency: local ? 1 : Math.min(w.settings.inference.concurrency, 2),
+                                    localOnly: local,
+                                    models: { default: { provider: ctx.model.provider, id: ctx.model.id } },
+                                    generation: {},
+                                });
+                                const apply = flags.includes("--apply");
+                                if (apply) {
+                                    w.settings.inference = nextInference;
+                                    if (w.proof) w.proof.config = structuredClone(nextInference);
+                                    w.humanEvents.push({ action: "configure-inference", reason: `Configured current Pi model ${ctx.model.provider}/${ctx.model.id}`, at: new Date().toISOString(), artifactHash: hash(nextInference) });
+                                    await store!.saveDefaultSettings(w.settings);
+                                    await save(ctx);
+                                }
+                                show(`${apply ? "Applied" : "Preview"}: Current Pi model (${ctx.model.provider}/${ctx.model.id})\nTree: [1] with 1 reviewer (2 calls/stage); localOnly=${local}; concurrency=${nextInference.concurrency}.\n`
+                                    + (apply ? "Saved in this Pi session and as project defaults (.pi/math/settings.json). Run /math doctor to verify."
+                                        : "No changes made. Apply with: /math setup current-model --apply"));
+                                return;
+                            }
                             const setup = await setupPreset(id!, flags.includes("--apply"), undefined, signal);
                             if (setup.applied) {
                                 await ctx.modelRegistry.refresh({ allowNetwork: false, signal });
@@ -274,9 +416,28 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                 w.settings.inference = setup.preset.settings.inference;
                                 if (w.proof) w.proof.config = structuredClone(w.settings.inference);
                                 w.humanEvents.push({ action: "configure-inference", reason: `Applied preset ${setup.preset.id}`, at: new Date().toISOString(), artifactHash: hash(w.settings.inference) });
+                                await store!.saveDefaultSettings(w.settings);
                                 await save(ctx);
                             }
                             show(setupMessage(setup));
+                            return;
+                        }
+                        case "restore": {
+                            const query = pieces[0]?.trim();
+                            if (!query)
+                                throw new Error("Use /math restore <hash-prefix> (list hashes with /math sessions)");
+                            const heads = await store!.listSessionHeads();
+                            const objectFiles = await readdir(join(store!.root, "objects")).catch(() => []);
+                            const allHashes = [...new Set([
+                                ...heads.map(h => h.hash),
+                                ...objectFiles.filter(f => /^[a-f0-9]{64}\.json$/.test(f)).map(f => f.slice(0, 64)),
+                            ])];
+                            const resolvedHash = resolveIdPrefix(allHashes, query, "checkpoint hash");
+                            const restored = parseWorkbench(await store!.get(resolvedHash));
+                            w = restored;
+                            w.humanEvents.push({ action: "restore-checkpoint", reason: `Restored checkpoint ${resolvedHash.slice(0, 12)}`, at: new Date().toISOString(), artifactHash: resolvedHash });
+                            await save(ctx);
+                            show(`Restored workbench checkpoint ${resolvedHash.slice(0, 12)}.\n${await summaryWithTheory()}`);
                             return;
                         }
                         case "doctor": {
@@ -349,7 +510,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                     throw new Error("Use /math edit steer <sectionId> <guidance>");
                                 const res = steerSection(w.proof, sectionId, guidance);
                                 await save(ctx);
-                                show(`Recorded steering for section ${sectionId}.${res.invalidated.length ? ` Invalidated: ${res.invalidated.join(", ")}.` : ""}\n${summary(w)}`);
+                                show(`Recorded steering for section ${sectionId}.${res.invalidated.length ? ` Invalidated: ${res.invalidated.join(", ")}.` : ""}\n${await summaryWithTheory()}`);
                                 return;
                             }
                             if (sub === "plan") {
@@ -364,7 +525,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                     throw new Error("Plan edit file must contain a top-level 'plan' object");
                                 const res = editPlan(w.proof, parsed.plan, reason, { expectedBaseHash: parsed.baseArtifactHash, forceRebase, problem: parsed.problem, assumptions: parsed.assumptions });
                                 await save(ctx);
-                                show(`Updated proof plan. Invalidated: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${summary(w)}`);
+                                show(`Updated proof plan. Invalidated: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${await summaryWithTheory()}`);
                                 return;
                             }
                             if (sub === "section") {
@@ -401,7 +562,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                     throw new Error("Provide inline section text or --file <path>");
                                 const res = editSection(w.proof, sectionId, { body, claimedResult, pin: wantUnpin ? false : true }, filePath ? `Edited from ${filePath}` : "Inline human section edit", { expectedBaseHash, forceRebase, problem, assumptions });
                                 await save(ctx);
-                                show(`Updated section ${sectionId}. Invalidated dependents: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${summary(w)}`);
+                                show(`Updated section ${sectionId}. Invalidated dependents: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${await summaryWithTheory()}`);
                                 return;
                             }
                             throw new Error("Use /math edit <plan|section <id>|steer <id>> ...");
@@ -416,16 +577,37 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                 return;
                             }
                             if (sub === "add") {
-                                const [severity, scope, ...tail] = argsRest;
-                                if (!severity || !["minor", "major", "fatal"].includes(severity) || !scope || !["artifact", "target", "strategy", "section"].includes(scope))
-                                    throw new Error("Use /math object add <minor|major|fatal> <artifact|target|strategy|section> [sectionId] <claim> :: <reason>");
-                                let sections: string[] = [], bodyTokens = tail;
-                                if (scope === "section") {
-                                    const [secId, ...restTail] = tail;
-                                    if (!secId)
-                                        throw new Error("Section-scoped objection requires a section ID");
-                                    sections = [secId];
-                                    bodyTokens = restTail;
+                                let severity: string | undefined, scope: string | undefined;
+                                let sections: string[] = [], bodyTokens: string[] = [];
+                                if (argsRest.some(t => t === "--severity" || t === "--scope" || t === "--section")) {
+                                    severity = "major";
+                                    scope = "artifact";
+                                    for (let i = 0; i < argsRest.length; i++) {
+                                        const tok = argsRest[i]!;
+                                        if (tok === "--severity" && argsRest[i + 1]) { severity = argsRest[++i]; continue; }
+                                        if (tok === "--scope" && argsRest[i + 1]) { scope = argsRest[++i]; continue; }
+                                        if (tok === "--section" && argsRest[i + 1]) { scope = "section"; sections = [argsRest[++i]!]; continue; }
+                                        bodyTokens.push(tok);
+                                    }
+                                    if (!["minor", "major", "fatal"].includes(severity!) || !["artifact", "target", "strategy", "section"].includes(scope!))
+                                        throw new Error("Use /math object add [--severity minor|major|fatal] [--scope artifact|target|strategy|section] [--section <id>] <claim> [:: <reason>]");
+                                    if (scope === "section" && !sections.length)
+                                        throw new Error("Section-scoped objection requires --section <id>");
+                                }
+                                else {
+                                    const [sev, scp, ...tail] = argsRest;
+                                    if (!sev || !["minor", "major", "fatal"].includes(sev) || !scp || !["artifact", "target", "strategy", "section"].includes(scp))
+                                        throw new Error("Use /math object add <minor|major|fatal> <artifact|target|strategy|section> [sectionId] <claim> [:: <reason>] (or --section <id> [--severity major] <claim>)");
+                                    severity = sev;
+                                    scope = scp;
+                                    bodyTokens = tail;
+                                    if (scope === "section") {
+                                        const [secId, ...restTail] = tail;
+                                        if (!secId)
+                                            throw new Error("Section-scoped objection requires a section ID");
+                                        sections = [secId];
+                                        bodyTokens = restTail;
+                                    }
                                 }
                                 const rawText = bodyTokens.join(" ").trim();
                                 const [claimPart, reasonPart] = rawText.split("::");
@@ -434,7 +616,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                     throw new Error("Supply an objection claim (and optional :: reason)");
                                 const created = addHumanObjection(w.proof, { claim, reason, severity: severity as "minor" | "major" | "fatal", scope: scope as "artifact" | "target" | "strategy" | "section", sections });
                                 await save(ctx);
-                                show(`Recorded human objection ${created.id}.\n${summary(w)}`);
+                                show(`Recorded human objection ${created.id}.\n${await summaryWithTheory()}`);
                                 return;
                             }
                             if (sub === "respond" || sub === "override") {
@@ -443,7 +625,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                     throw new Error(`Use /math object ${sub} <objectionId> <argument>`);
                                 const updated = disposeObjection(w.proof, objId, argument, sub === "override" ? "override" : "responded");
                                 await save(ctx);
-                                show(`Recorded non-destructive human ${updated.humanDisposition!.kind} on ${updated.id}.\n${summary(w)}`);
+                                show(`Recorded non-destructive human ${updated.humanDisposition!.kind} on ${updated.id}.\n${await summaryWithTheory()}`);
                                 return;
                             }
                             throw new Error("Use /math object <list|add|respond|override> ...");
@@ -563,8 +745,14 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                 return;
                             }
                             if (sub === "promote") {
-                                if (!targetId || !detail) throw new Error("Use /math theory promote <id> <reason>");
-                                const { entry } = await promoteTheoryEntry(store!, w, targetId, detail);
+                                const wantPin = tail.includes("--pin");
+                                const reason = tail.filter(t => t !== "--pin").join(" ").trim();
+                                if (!targetId || !reason) throw new Error("Use /math theory promote <id> [--pin] <reason>");
+                                const { entry } = await promoteTheoryEntry(store!, w, targetId, reason);
+                                if (wantPin) {
+                                    const cfg = w.proof?.config ?? w.settings.inference;
+                                    await pinTheoryEntry(store!, w, entry.id, maxActiveTheoryFor(cfg));
+                                }
                                 await save(ctx);
                                 show(formatTheoryEntry(entry, w.activeTheory.includes(entry.id)));
                                 return;
@@ -638,37 +826,52 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             w.settings = SettingsSchema.parse(await readProjectJson(ctx.cwd, rest));
                             if (w.proof)
                                 w.proof.config = structuredClone(w.settings.inference);
+                            await store!.saveDefaultSettings(w.settings);
                             await save(ctx);
-                            break;
+                            show(`Loaded settings from ${rest} (discoveryPolicy=${w.settings.discoveryPolicy}, widths=[${w.settings.inference.widths.join(", ")}], localOnly=${w.settings.inference.localOnly}); saved as project defaults.\n${await summaryWithTheory()}`);
+                            return;
                         case "profile":
-                            if (!["compact", "paper"].includes(rest))
-                                throw new Error("Profiles: compact or paper");
-                            w.settings.inference = ConfigSchema.parse({ ...w.settings.inference, widths: rest === "paper" ? [16, 8, 5, 1] : [4, 2, 1], sampleSize: rest === "paper" ? 5 : 3 });
+                            if (!["single", "compact", "paper"].includes(rest))
+                                throw new Error("Profiles: single, compact, or paper");
+                            w.settings.inference = ConfigSchema.parse({
+                                ...w.settings.inference,
+                                widths: rest === "paper" ? [16, 8, 5, 1] : rest === "compact" ? [4, 2, 1] : [1],
+                                sampleSize: rest === "paper" ? 5 : rest === "compact" ? 3 : 1,
+                                ...(rest === "single" ? { reviewers: 1 } : {}),
+                            });
                             if (w.proof)
                                 w.proof.config = structuredClone(w.settings.inference);
+                            await store!.saveDefaultSettings(w.settings);
                             await save(ctx);
-                            break;
+                            show(`Switched inference profile to ${rest} (widths=[${w.settings.inference.widths.join(", ")}], reviewers=${w.settings.inference.reviewers}); saved as project defaults.\n${await summaryWithTheory()}`);
+                            return;
                         case "export": {
                             if (pieces.some(f => !["--blueprint", "--card"].includes(f)))
                                 throw new Error("Use /math export [--blueprint] [--card]");
-                            const dir = await exportWorkbench(store!, w, async (path, text) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 })), { blueprint: pieces.includes("--blueprint"), card: pieces.includes("--card") });
-                            show(`Research dossier exported to ${dir}`);
+                            const wantBlueprint = pieces.includes("--blueprint"), wantCard = pieces.includes("--card");
+                            const dir = await exportWorkbench(store!, w, async (path, text) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 })), { blueprint: wantBlueprint, card: wantCard });
+                            const highlights = [
+                                ...(wantBlueprint ? [join(dir, "blueprint.md")] : []),
+                                ...(wantCard ? [join(dir, "collaboration-card.md")] : []),
+                            ];
+                            show(highlights.length ? `Exported ${highlights.join(" and ")} (full research dossier in ${dir})` : `Research dossier exported to ${dir}`);
                             return;
                         }
                         default: throw new Error(`Unknown command ${command}. Use /math help.`);
                     }
-                    show(summary(w));
+                    show(await summaryWithTheory());
                 });
             }
             catch (error) {
-                ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+                const message = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : String(error);
+                ctx.ui.notify(message, "error");
             }
         } });
-    pi.on("session_start", async (_event, ctx) => { loaded = false; await load(ctx); });
+    pi.on("session_start", async (_event, ctx) => { loaded = false; lastStatusText = null; warnedUnflushed = false; await load(ctx); });
     pi.on("session_before_switch", async () => { await stop(); epoch++; });
     pi.on("session_before_fork", async () => { await stop(); epoch++; });
     pi.on("session_before_tree", async () => { await stop(); epoch++; });
-    pi.on("session_tree", async (_event, ctx) => { loaded = false; await load(ctx); });
+    pi.on("session_tree", async (_event, ctx) => { loaded = false; lastStatusText = null; warnedUnflushed = false; await load(ctx); });
     pi.on("session_shutdown", async () => { await stop(); epoch++; });
     pi.on("before_agent_start", async (_event, ctx) => {
         await load(ctx);

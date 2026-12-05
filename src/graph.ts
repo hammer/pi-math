@@ -54,6 +54,21 @@ export function descendants(plan: ProofPlan, changed: Iterable<string>): Set<str
     }
     return affected;
 }
+export function ancestors(plan: ProofPlan, sectionId: string): Set<string> {
+    const byId = new Map(plan.sections.map(s => [s.id, s]));
+    const found = new Set<string>();
+    const stack = [...(byId.get(sectionId)?.dependsOn ?? [])];
+    while (stack.length) {
+        const cur = stack.pop()!;
+        if (found.has(cur))
+            continue;
+        found.add(cur);
+        for (const dep of byId.get(cur)?.dependsOn ?? [])
+            if (!found.has(dep))
+                stack.push(dep);
+    }
+    return found;
+}
 export function emptyProgress(): Progress {
     return { status: "pending", attempts: 0, candidate: null, previous: [], failure: null };
 }
@@ -76,6 +91,7 @@ export function reviseGraph(old: ProofPlan, next: ProofPlan, progress: Record<st
             ...emptyProgress(),
             previous: before ? [...before.previous, ...(before.candidate ? [before.candidate] : [])] : [],
             ...(before?.steering?.length ? { steering: structuredClone(before.steering) } : {}),
+            ...(before?.pendingObjections?.length ? { pendingObjections: structuredClone(before.pendingObjections) } : {}),
         }];
     }));
 }

@@ -1,10 +1,10 @@
-import { collectAllObjections, currentProofHash } from "./coauthor.ts";
-import { overriddenObjections, sectionAuthor } from "./schema.ts";
+import { collectAllObjections, currentProofHash, sectionBaseHash } from "./coauthor.ts";
+import { overriddenObjections, resolveIdPrefix, sectionAuthor } from "./schema.ts";
 import { hash } from "./store.ts";
 import type { TheoryEntry } from "./theory.ts";
 import type { AlignmentRecord, Workbench } from "./workbench.ts";
 
-export type ReviewNodeKind = "target" | "assumption" | "definition" | "abstraction" | "interface" | "citation" | "section-interface" | "proof-body";
+export type ReviewNodeKind = "target" | "assumption" | "definition" | "abstraction" | "interface" | "lemma" | "citation" | "section-interface" | "proof-body";
 
 export interface ReviewNode {
     id: string;
@@ -72,7 +72,7 @@ export class ProofDagDeclarationProvider implements DeclarationGraphProvider {
             if (!e) continue;
             const nodeId = safeId("theory", e.id);
             theoryNodeIds.push(nodeId);
-            const semanticKind: ReviewNodeKind = e.kind === "definition" || e.kind === "abstraction" || e.kind === "interface" ? e.kind : e.kind === "reference" ? "citation" : "section-interface";
+            const semanticKind: ReviewNodeKind = e.kind === "definition" || e.kind === "abstraction" || e.kind === "interface" || e.kind === "lemma" ? e.kind : e.kind === "reference" ? "citation" : "section-interface";
             const riskFlags: string[] = [];
             if (["definition", "abstraction", "interface"].includes(e.kind)) {
                 if (!e.witnesses.length) riskFlags.push("missing-witness");
@@ -138,10 +138,11 @@ export class ProofDagDeclarationProvider implements DeclarationGraphProvider {
                 const bodyId = safeId("body", sec.id);
                 const depIfaces = sec.dependsOn.map(d => safeId("iface", d));
                 const riskFlags: string[] = [];
+                const secObjs = [...(prog?.pendingObjections ?? []), ...(cand?.objections ?? [])];
                 if (!cand || prog?.status !== "accepted") riskFlags.push("section-not-accepted");
                 if (cand?.value.gaps.length) riskFlags.push("open-gaps");
-                if (cand && overriddenObjections(cand.objections).length) riskFlags.push("human-overridden-objection");
-                if (cand && cand.objections.some(o => o.severity !== "minor" && o.humanDisposition?.kind !== "override")) riskFlags.push("unresolved-serious-objection");
+                if (overriddenObjections(secObjs).length) riskFlags.push("human-overridden-objection");
+                if (secObjs.some(o => o.severity !== "minor" && o.humanDisposition?.kind !== "override")) riskFlags.push("unresolved-serious-objection");
                 const isConclusion = sec.id === plan.conclusionId;
                 const mentionsDef = /\b(define|definition|let\s+[A-Z]|denote\s+by)\b/i.test(sec.task);
                 nodes.push({
@@ -201,9 +202,15 @@ export function extractReviewCone(w: Workbench, theoryEntries: readonly TheoryEn
     const nodes = provider.extract(w, theoryEntries, options.targetId);
     const byId = new Map(nodes.map(n => [n.id, n]));
     const defaultTarget = byId.has("target") ? "target" : nodes[0]?.id ?? "target";
-    const rootId = options.targetId ?? defaultTarget;
-    if (nodes.length && !byId.has(rootId))
-        throw new Error(`Unknown audit target ${rootId}. Available targets: ${nodes.slice(0, 12).map(n => n.id).join(", ")}`);
+    let rootId = options.targetId ?? defaultTarget;
+    if (nodes.length && options.targetId && !byId.has(rootId)) {
+        try {
+            rootId = resolveIdPrefix(nodes.map(n => n.id), options.targetId, "audit target");
+        }
+        catch (err) {
+            throw new Error(`${err instanceof Error ? err.message : String(err)}. Available targets: ${nodes.slice(0, 12).map(n => n.id).join(", ")}`);
+        }
+    }
     const reachable = new Set<string>();
     const stack = byId.has(rootId) ? [rootId] : [];
     while (stack.length) {
@@ -244,9 +251,14 @@ export function alignNode(w: Workbench, theoryEntries: readonly TheoryEntry[], n
         throw new Error("Semantic alignment requires an explicit human reason");
     const provider = options.provider ?? new ProofDagDeclarationProvider();
     const nodes = provider.extract(w, theoryEntries);
-    const node = nodes.find(n => n.id === nodeId);
-    if (!node)
-        throw new Error(`Unknown review node ${nodeId}. Inspect /math audit cone for valid node IDs.`);
+    let resolvedId: string;
+    try {
+        resolvedId = resolveIdPrefix(nodes.map(n => n.id), nodeId, "review node");
+    }
+    catch (err) {
+        throw new Error(`${err instanceof Error ? err.message : String(err)}. Inspect /math audit cone for valid node IDs.`);
+    }
+    const node = nodes.find(n => n.id === resolvedId)!;
     const now = new Date().toISOString();
     const record: AlignmentRecord = {
         targetId: node.id,
@@ -265,6 +277,15 @@ export function alignNode(w: Workbench, theoryEntries: readonly TheoryEntry[], n
     return record;
 }
 
+function truncateWord(text: string, max = 180): string {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (clean.length <= max)
+        return clean;
+    const cut = clean.slice(0, max - 1);
+    const space = cut.lastIndexOf(" ");
+    return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 export function formatReviewCone(cone: ReviewCone): string {
     const pct = (cone.reductionRatio * 100).toFixed(1);
     const lines = [
@@ -274,7 +295,7 @@ export function formatReviewCone(cone: ReviewCone): string {
     ];
     for (const n of cone.coneNodes) {
         const flags = n.riskFlags.length ? ` ⚠ [${n.riskFlags.join(", ")}]` : "";
-        lines.push(`- ${n.id} (${n.kind}; ${n.effectiveAlignment}; hash=${n.contentHash.slice(0, 10)})${flags}: ${n.title} — ${n.statement.slice(0, 180)}`);
+        lines.push(`- ${n.id} (${n.kind}; ${n.effectiveAlignment}; hash=${n.contentHash.slice(0, 10)})${flags}: ${n.title} — ${truncateWord(n.statement, 180)}`);
     }
     return lines.join("\n");
 }
@@ -316,7 +337,8 @@ export function renderBlueprint(w: Workbench, theoryEntries: readonly TheoryEntr
             for (const s of p.plan.sections) {
                 const prog = p.sections[s.id];
                 const author = sectionAuthor(prog);
-                const openCount = prog?.candidate?.objections.length ?? 0;
+                const openCount = new Set([...(prog?.pendingObjections ?? []), ...(prog?.candidate?.objections ?? [])].map(o => o.id)).size;
+                const secHash = sectionBaseHash(p, s.id);
                 lines.push(
                     `### ${s.id} — ${s.title}`,
                     `- Status: \`${prog?.status ?? "pending"}\` | Author: \`${author}\` | Pinned: \`${Boolean(prog?.pinned)}\` | Open objections: \`${openCount}\``,
@@ -324,7 +346,7 @@ export function renderBlueprint(w: Workbench, theoryEntries: readonly TheoryEntr
                     `- Task: ${s.task}`,
                     `- To co-author this section from a file, copy the header below into a project-local \`.md\` file and run \`/math edit section ${s.id} --file @path.md\`:`,
                     "```markdown",
-                    `<!-- pi-math-base-hash: ${baseHash} -->`,
+                    `<!-- pi-math-base-hash: ${secHash} -->`,
                     `<!-- pi-math-claimed-result: ${prog?.candidate?.value.claimedResult ?? s.task} -->`,
                     prog?.candidate?.value.body ?? `[Write proof for ${s.id} here]`,
                     "```",
@@ -401,7 +423,8 @@ export function buildCollaborationCard(w: Workbench, theoryEntries: readonly The
     const p = w.proof;
     const sections = p?.plan?.sections.map(s => {
         const prog = p.sections[s.id];
-        const objs = prog?.candidate?.objections ?? [];
+        const objMap = new Map([...(prog?.pendingObjections ?? []), ...(prog?.candidate?.objections ?? [])].map(o => [o.id, o]));
+        const objs = [...objMap.values()];
         return {
             id: s.id,
             title: s.title,
@@ -517,7 +540,8 @@ export function renderCollaborationCardMarkdown(card: CollaborationCard): string
     lines.push(
         `## Audit Totals`,
         ``,
-        `- Model calls: ${card.counts.modelCalls} | Inference artifacts: ${card.counts.inferenceArtifacts} | Executed checks: ${card.counts.executedChecks} | Human decisions: ${card.counts.humanDecisions} | Workbench human events: ${card.counts.workbenchHumanEvents}`,
+        `- Current proof — Human decisions: ${card.counts.humanDecisions}`,
+        `- Session totals (cumulative) — Model calls: ${card.counts.modelCalls} | Inference artifacts: ${card.counts.inferenceArtifacts} | Executed checks: ${card.counts.executedChecks} | Workbench human events: ${card.counts.workbenchHumanEvents} | Past runs: ${card.counts.pastRuns}`,
         ``,
         `> ${card.caveat}`,
         ``,

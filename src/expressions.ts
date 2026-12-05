@@ -170,15 +170,34 @@ export function canonical(expr: Expr, defs?: DefinitionEnv): string {
         children.sort();
     return `${target.kind}(${children.join(",")})`;
 }
+const PREC: Record<Expr["kind"], number> = {
+    implies: 1,
+    and: 2,
+    eq: 3,
+    add: 4,
+    sub: 4,
+    mul: 5,
+    not: 6,
+    int: 7,
+    var: 7,
+    def: 7,
+};
 export function formatExpr(expr: Expr): string {
     if (expr.kind === "int")
         return String(expr.value);
     if (expr.kind === "var" || expr.kind === "def")
         return expr.name;
-    if (expr.kind === "not")
-        return `¬(${formatExpr(expr.arg)})`;
+    if (expr.kind === "not") {
+        const inner = formatExpr(expr.arg);
+        return PREC[expr.arg.kind] < PREC.not ? `¬(${inner})` : `¬${inner}`;
+    }
     const op = { add: "+", sub: "−", mul: "×", eq: "=", and: "∧", implies: "⇒" }[expr.kind];
-    return `(${formatExpr(expr.left)} ${op} ${formatExpr(expr.right)})`;
+    const p = PREC[expr.kind];
+    const wrapLeft = PREC[expr.left.kind] < p || (expr.kind === "implies" && expr.left.kind === "implies") || (expr.kind === "eq" && expr.left.kind === "eq");
+    const wrapRight = PREC[expr.right.kind] < p || (expr.kind === "sub" && (expr.right.kind === "add" || expr.right.kind === "sub")) || (expr.kind === "eq" && expr.right.kind === "eq");
+    const left = wrapLeft ? `(${formatExpr(expr.left)})` : formatExpr(expr.left);
+    const right = wrapRight ? `(${formatExpr(expr.right)})` : formatExpr(expr.right);
+    return `${left} ${op} ${right}`;
 }
 export function size(expr: Expr): number { return expr.kind === "int" || expr.kind === "var" || expr.kind === "def" ? 1 : expr.kind === "not" ? 1 + size(expr.arg) : 1 + size(expr.left) + size(expr.right); }
 export function variables(expr: Expr, defs: DefinitionEnv = {}): string[] {

@@ -99,11 +99,11 @@ export async function setupPreset(id: string, apply = false, agentDir = getAgent
 export function setupMessage(r: SetupResult): string {
     const p = r.preset;
     return `${r.applied ? "Applied" : "Preview"}: ${p.title}\n${p.description}\n${p.memory}\nValidation: ${p.validation}\nPreset revision: ${PRESET_REVISION}\nPi provider file: ${r.modelsPath}\nWorkers: ${p.model.provider}/${p.model.id}\nLimits: ${p.settings.inference.maxCalls} calls, ${p.settings.inference.maxReservedOutputTokens} reserved output tokens per invocation; ${p.settings.inference.concurrency} at once.\n${r.backupPath ? `Backup: ${r.backupPath}\n` : ""}`
-        + (r.applied ? "Worker settings are saved in this Pi session. Open /model and select the same model for ordinary conversation; then run /math doctor."
-            : `No changes made. Applying replaces this session's inference settings (including role overrides), while retaining discovery/Lean settings and unrelated Pi entries.\nApply with: /math setup ${p.id} --apply`);
+        + (r.applied ? "Worker settings are saved in this Pi session and as project defaults (.pi/math/settings.json). Open /model and select the same model for ordinary conversation; then run /math doctor."
+            : `No changes made. Applying replaces this session's inference settings (including role overrides) and project defaults (.pi/math/settings.json), while retaining discovery/Lean settings and unrelated Pi entries.\nApply with: /math setup ${p.id} --apply`);
 }
 export interface Check { level: "ok" | "warning" | "error"; message: string; }
-export interface DoctorReport { ok: boolean; checks: Check[]; parent: string | null; workers: { role: string; model: string; reasoning: string | number; context: number | null; maxOutputTokens: number }[]; }
+export interface DoctorReport { ok: boolean; checks: Check[]; parent: string | null; workers: { role: string; model: string; endpointOrigin: string | null; reasoning: string | number; context: number | null; maxOutputTokens: number }[]; }
 const ROLES = ["curator", ...["explore", "gate", "decompose", "section", "verify", "revise"].flatMap(s => ["generate", "critic", "synthesize"].map(r => `${s}/${r}`)), ...["controller", "feature", "scaffold", "skeptic"].map(r => `discovery/${r}`)];
 export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
     const checks: Check[] = [], workers: DoctorReport["workers"] = [];
@@ -115,12 +115,13 @@ export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
     for (const role of roles) {
         try {
             const s = workerSettings(ctx, config, role);
-            workers.push({ role, model: `${s.model.provider}/${s.model.id}`, reasoning: s.reasoning, context: Number.isFinite(s.contextWindow) ? s.contextWindow : null, maxOutputTokens: s.maxOutputTokens });
+            const endpointOrigin = s.model.baseUrl ? (() => { try { return new URL(s.model.baseUrl).origin; } catch { return null; } })() : null;
+            workers.push({ role, model: `${s.model.provider}/${s.model.id}`, endpointOrigin, reasoning: s.reasoning, context: Number.isFinite(s.contextWindow) ? s.contextWindow : null, maxOutputTokens: s.maxOutputTokens });
             if (!ctx.modelRegistry.hasConfiguredAuth(s.model)) checks.push({ level: "error", message: `${s.model.provider}: no configured credential. Use Pi /login; local entries need a placeholder key.` });
             if (s.maxOutputTokens > config.maxReservedOutputTokens) checks.push({ level: "error", message: `${role}: one response exceeds the invocation's reserved-token budget.` });
         } catch (e) { checks.push({ level: "error", message: `${role}: ${e instanceof Error ? e.message : "Configuration error"}` }); }
     }
-    const parent = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null;
+    const parent = ctx.model?.provider && ctx.model?.id ? `${ctx.model.provider}/${ctx.model.id}` : null;
     if (config.localOnly && (!ctx.model || !isLoopback(ctx.model.baseUrl))) checks.push({ level: "warning", message: "Workers are local-only, but ordinary Pi conversation is not configured locally. Select the local model with /model before typing ordinary messages; /math commands run the workers directly." });
     if (config.localOnly && config.concurrency > 1) checks.push({ level: "warning", message: "Multiple local workers increase memory use and server queueing. Begin with concurrency 1." });
     checks.push({ level: "warning", message: "Offline checks cannot establish available RAM, the server's actual context/loaded weights, or mathematical quality. No inference was sent." });
@@ -129,7 +130,7 @@ export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
     return { ok: !unique.some(c => c.level === "error"), checks: unique, parent, workers };
 }
 export function doctorMessage(r: DoctorReport): string {
-    const groups = [...new Set(r.workers.map(w => `${w.model}; reasoning ${w.reasoning}; output cap ${w.maxOutputTokens}; declared context ${w.context ?? "unknown"}`))];
+    const groups = [...new Set(r.workers.map(w => `${w.model}${w.endpointOrigin ? ` (${w.endpointOrigin})` : ""}; reasoning ${w.reasoning}; output cap ${w.maxOutputTokens}; declared context ${w.context ?? "unknown"}`))];
     return `${r.ok ? "Offline configuration checks passed." : "Setup needs attention."}\nParent Pi model: ${r.parent ?? "none selected"}\nWorkers:\n${groups.map(s => `  ${s}`).join("\n")}\n\n${r.checks.map(c => `${c.level.toUpperCase()}: ${c.message}`).join("\n")}\n\nOptional: /math doctor --probe sends two synthetic requests (at most 8,192 reserved output tokens). Hosted requests may incur charges. This checks communication and basic responses, not proof reliability.`;
 }
 export const PROBE_NOTICE = "Probe: two synthetic maths requests; at most 8,192 reserved output tokens. Hosted requests may be billed. No project proof is sent.";

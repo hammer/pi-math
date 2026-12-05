@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id, Strings, Text } from "./schema.ts";
+import { Id, Strings, Text, resolveIdPrefix } from "./schema.ts";
 import { ExprSchema, formatExpr } from "./expressions.ts";
 import { ObjectStore, hash } from "./store.ts";
 import type { Definition } from "./discovery.ts";
@@ -109,7 +109,11 @@ export function compactTheoryEntry(entry: TheoryEntry): CompactTheoryEntry {
 }
 
 export function slugifyTheoryId(prefix: string, name: string, salt?: string): string {
-    const clean = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "entry";
+    const cleanPrefix = prefix.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    let clean = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (cleanPrefix && clean.startsWith(`${cleanPrefix}-`))
+        clean = clean.slice(cleanPrefix.length + 1);
+    clean = clean.slice(0, 48) || "entry";
     const suffix = salt ? `-${salt.slice(0, 8)}` : "";
     return `${prefix}-${clean}${suffix}`.slice(0, 96);
 }
@@ -139,13 +143,18 @@ export async function putTheoryEntry(store: ObjectStore, host: TheoryHost, entry
     return key;
 }
 
+export function resolveTheoryId(host: Pick<TheoryHost, "theory">, id: string): string {
+    return resolveIdPrefix(Object.keys(host.theory).sort(), id, "theory entry");
+}
+
 export async function loadTheoryEntry(store: ObjectStore, host: Pick<TheoryHost, "theory">, id: string): Promise<TheoryEntry> {
-    const key = host.theory[id];
+    const resolved = resolveTheoryId(host, id);
+    const key = host.theory[resolved];
     if (!key)
         throw new Error(`Unknown theory entry ${id}`);
     const loaded = TheoryEntrySchema.parse(await store.get(key));
-    if (loaded.id !== id)
-        throw new Error(`Theory index mismatch for ${id}`);
+    if (loaded.id !== resolved)
+        throw new Error(`Theory index mismatch for ${resolved}`);
     return loaded;
 }
 
@@ -162,7 +171,8 @@ export async function loadActiveTheory(store: ObjectStore, host: Pick<TheoryHost
 export async function promoteTheoryEntry(store: ObjectStore, host: TheoryHost, id: string, reason: string): Promise<{ entry: TheoryEntry; hash: string }> {
     if (!reason.trim())
         throw new Error("Promoting a theory entry requires an explicit human reason");
-    const current = await loadTheoryEntry(store, host, id);
+    const resolved = resolveTheoryId(host, id);
+    const current = await loadTheoryEntry(store, host, resolved);
     validatePromotion(current);
     const now = new Date().toISOString();
     const updated: TheoryEntry = TheoryEntrySchema.parse({
@@ -171,7 +181,7 @@ export async function promoteTheoryEntry(store: ObjectStore, host: TheoryHost, i
         updatedAt: now,
     });
     const key = await putTheoryEntry(store, host, updated);
-    host.humanEvents.push({ action: "promote-theory", reason: `${id}: ${reason.trim()}`, at: now, artifactHash: key });
+    host.humanEvents.push({ action: "promote-theory", reason: `${resolved}: ${reason.trim()}`, at: now, artifactHash: key });
     return { entry: updated, hash: key };
 }
 
@@ -179,7 +189,8 @@ export async function promoteTheoryEntry(store: ObjectStore, host: TheoryHost, i
 export async function deprecateTheoryEntry(store: ObjectStore, host: TheoryHost, id: string, reason: string): Promise<{ entry: TheoryEntry; hash: string }> {
     if (!reason.trim())
         throw new Error("Deprecating a theory entry requires an explicit human reason");
-    const current = await loadTheoryEntry(store, host, id);
+    const resolved = resolveTheoryId(host, id);
+    const current = await loadTheoryEntry(store, host, resolved);
     const now = new Date().toISOString();
     const updated: TheoryEntry = TheoryEntrySchema.parse({
         ...current,
@@ -187,31 +198,37 @@ export async function deprecateTheoryEntry(store: ObjectStore, host: TheoryHost,
         updatedAt: now,
     });
     const key = await putTheoryEntry(store, host, updated);
-    host.activeTheory = host.activeTheory.filter(activeId => activeId !== id);
-    host.humanEvents.push({ action: "deprecate-theory", reason: `${id}: ${reason.trim()}`, at: now, artifactHash: key });
+    host.activeTheory = host.activeTheory.filter(activeId => activeId !== resolved);
+    host.humanEvents.push({ action: "deprecate-theory", reason: `${resolved}: ${reason.trim()}`, at: now, artifactHash: key });
     return { entry: updated, hash: key };
 }
 
 /** Human-only working-set curation: pins an active entry into worker contexts (bounded). */
 export async function pinTheoryEntry(store: ObjectStore, host: TheoryHost, id: string, maxActive: number): Promise<TheoryEntry> {
-    const entry = await loadTheoryEntry(store, host, id);
+    const resolved = resolveTheoryId(host, id);
+    const entry = await loadTheoryEntry(store, host, resolved);
     if (entry.status !== "active")
-        throw new Error(`Theory entry ${id} has status "${entry.status}"; promote it to active before pinning into worker context`);
-    if (host.activeTheory.includes(id))
+        throw new Error(`Theory entry ${resolved} has status "${entry.status}"; promote it to active before pinning into worker context`);
+    if (host.activeTheory.includes(resolved))
         return entry;
     if (host.activeTheory.length >= maxActive)
-        throw new Error(`Active theory working set is at its limit (${maxActive}); unpin an entry before pinning ${id}`);
-    host.activeTheory.push(id);
-    host.humanEvents.push({ action: "pin-theory", reason: `Pinned ${id} into active working set`, at: new Date().toISOString(), artifactHash: host.theory[id]! });
+        throw new Error(`Active theory working set is at its limit (${maxActive}); unpin an entry before pinning ${resolved}`);
+    host.activeTheory.push(resolved);
+    host.humanEvents.push({ action: "pin-theory", reason: `Pinned ${resolved} into active working set`, at: new Date().toISOString(), artifactHash: host.theory[resolved]! });
     return entry;
 }
 
 export function unpinTheoryEntry(host: TheoryHost, id: string): boolean {
+    const resolved = host.activeTheory.includes(id)
+        ? id
+        : Object.keys(host.theory).length
+            ? (() => { try { return resolveTheoryId(host, id); } catch { return id; } })()
+            : id;
     const before = host.activeTheory.length;
-    host.activeTheory = host.activeTheory.filter(activeId => activeId !== id);
+    host.activeTheory = host.activeTheory.filter(activeId => activeId !== resolved);
     if (host.activeTheory.length === before)
         return false;
-    host.humanEvents.push({ action: "unpin-theory", reason: `Unpinned ${id} from active working set`, at: new Date().toISOString(), artifactHash: host.theory[id] ?? hash({ unpin: id }) });
+    host.humanEvents.push({ action: "unpin-theory", reason: `Unpinned ${resolved} from active working set`, at: new Date().toISOString(), artifactHash: host.theory[resolved] ?? hash({ unpin: resolved }) });
     return true;
 }
 

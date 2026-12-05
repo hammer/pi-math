@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
-import { descendants, reviseGraph, validatePlan } from "./graph.ts";
+import { ancestors, descendants, reviseGraph, validatePlan } from "./graph.ts";
 import { humanDecision, obligationIds } from "./proof.ts";
-import { IssueSchema, PlanSchema, SectionSchema, StateSchema, sectionAuthor, type Bundle, type Objection, type ProofPlan, type ResearchState, type Section } from "./schema.ts";
+import { IssueSchema, PlanSchema, SectionSchema, StateSchema, resolveIdPrefix, sectionAuthor, type Bundle, type Objection, type ProofPlan, type ResearchState, type Section } from "./schema.ts";
 import { hash } from "./store.ts";
 
 /** Safe project-contained text file read: rejects symlinks, traversal outside cwd, and files > 2 MB. */
@@ -34,6 +34,20 @@ export function currentProofHash(state: ResearchState): string {
         strategy: state.strategy,
         plan: state.plan,
         sections: state.sections,
+    });
+}
+
+/** Scoped per-section base hash: covers target, plan, target section, and ancestors so unrelated sibling edits do not invalidate this section's lock. */
+export function sectionBaseHash(state: ResearchState, sectionId: string): string {
+    const anc = state.plan ? [...ancestors(state.plan, sectionId)].sort() : [];
+    return hash({
+        problem: state.problem,
+        assumptions: state.assumptions,
+        strategy: state.strategy,
+        plan: state.plan,
+        sectionId,
+        section: state.sections[sectionId] ?? null,
+        ancestors: anc.map(id => [id, state.sections[id] ?? null]),
     });
 }
 
@@ -86,14 +100,14 @@ export function parseLockedEditFile(raw: string): ParsedEditFile {
     };
 }
 
-function assertBaseLock(state: ResearchState, expectedBaseHash: string | undefined, forceRebase: boolean | undefined, reason: string): void {
+function assertBaseLock(state: ResearchState, expectedBaseHash: string | undefined, forceRebase: boolean | undefined, reason: string, scopedHash?: string): void {
     if (!expectedBaseHash)
         return;
     const actual = currentProofHash(state);
-    if (expectedBaseHash === actual)
+    if (expectedBaseHash === actual || (scopedHash && expectedBaseHash === scopedHash))
         return;
     if (!forceRebase)
-        throw new Error(`Base artifact hash mismatch (file targets ${expectedBaseHash.slice(0, 12)}, current branch is ${actual.slice(0, 12)}). Re-export from this branch or pass --force-rebase with an explicit reason.`);
+        throw new Error(`Base artifact hash mismatch (file targets ${expectedBaseHash.slice(0, 12)}, current branch is ${(scopedHash ?? actual).slice(0, 12)}). Re-export from this branch or pass --force-rebase with an explicit reason.`);
     if (!reason.trim())
         throw new Error("--force-rebase requires an explicit reason");
 }
@@ -149,7 +163,7 @@ export function editSection(state: ResearchState, sectionId: string, update: { b
     const task = state.plan.sections.find(s => s.id === sectionId);
     if (!task)
         throw new Error(`Unknown section ${sectionId}`);
-    assertBaseLock(state, options.expectedBaseHash, options.forceRebase, reason);
+    assertBaseLock(state, options.expectedBaseHash, options.forceRebase, reason, sectionBaseHash(state, sectionId));
     assertNoTargetDrift(state, options);
     const body = update.body.trim();
     if (!body)
@@ -165,7 +179,13 @@ export function editSection(state: ResearchState, sectionId: string, update: { b
         gaps: [],
     });
     const prevBundle = prior?.candidate ?? null;
-    const preservedObjections = (prevBundle?.objections ?? []).filter(o => o.humanDisposition?.kind === "override" || o.source === "human");
+    const priorObjs = [...(prior?.pendingObjections ?? []), ...(prevBundle?.objections ?? [])];
+    const seenObj = new Set<string>();
+    const preservedObjections = priorObjs.filter(o => {
+        if (seenObj.has(o.id)) return false;
+        seenObj.add(o.id);
+        return o.humanDisposition?.kind === "override" || o.source === "human";
+    });
     const bundle: Bundle<Section> = {
         id: `human-edit-${sectionId}-${randomUUID().slice(0, 8)}`,
         value: sectionValue,
@@ -237,18 +257,28 @@ export function steerSection(state: ResearchState, sectionId: string, guidance: 
     return { invalidated };
 }
 
-/** Collect every objection currently attached across strategy, gate, sections, and global verification. */
+/** Collect every objection currently attached across strategy, gate, sections (including pending human objections), and global verification. */
 export function collectAllObjections(state: ResearchState): { location: string; objection: Objection }[] {
     const out: { location: string; objection: Objection }[] = [];
+    const seen = new Set<string>();
+    const push = (location: string, objection: Objection) => {
+        const key = `${location}:${objection.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({ location, objection });
+    };
     for (const o of state.strategy?.objections ?? [])
-        out.push({ location: "strategy", objection: o });
+        push("strategy", o);
     for (const o of state.gate?.objections ?? [])
-        out.push({ location: "gate", objection: o });
-    for (const [id, p] of Object.entries(state.sections))
+        push("gate", o);
+    for (const [id, p] of Object.entries(state.sections)) {
+        for (const o of p.pendingObjections ?? [])
+            push(`section:${id}`, o);
         for (const o of p.candidate?.objections ?? [])
-            out.push({ location: `section:${id}`, objection: o });
+            push(`section:${id}`, o);
+    }
     for (const o of state.verification?.objections ?? [])
-        out.push({ location: "verify", objection: o });
+        push("verify", o);
     return out;
 }
 
@@ -263,8 +293,14 @@ export function addHumanObjection(state: ResearchState, input: { claim: string; 
     }
     const issue = IssueSchema.parse({ claim: input.claim, reason: input.reason, severity: input.severity, scope: input.scope, sections });
     const objection: Objection = { ...issue, id: `human-obj-${randomUUID().slice(0, 8)}`, source: "human" };
-    if (issue.scope === "section" && sections.length && state.sections[sections[0]!]?.candidate)
-        state.sections[sections[0]!]!.candidate!.objections.push(objection);
+    if (issue.scope === "section" && sections.length && state.sections[sections[0]!]) {
+        const prog = state.sections[sections[0]!]!;
+        // For serious section objections, reviseGraph will clear candidate; store on pendingObjections so the objection stays visible and inherited.
+        if (issue.severity === "minor" && prog.candidate)
+            prog.candidate.objections.push(objection);
+        else
+            prog.pendingObjections = [...(prog.pendingObjections ?? []), objection];
+    }
     else if (state.verification)
         state.verification.objections.push(objection);
     else if (state.gate)
@@ -296,13 +332,14 @@ export function addHumanObjection(state: ResearchState, input: { claim: string; 
 export function disposeObjection(state: ResearchState, objectionId: string, argument: string, kind: "responded" | "override"): Objection {
     if (!argument.trim())
         throw new Error("An objection response or override requires an explicit argument");
-    const found = collectAllObjections(state).filter(x => x.objection.id === objectionId);
-    if (!found.length)
-        throw new Error(`Unknown objection ${objectionId}`);
+    const all = collectAllObjections(state);
+    const uniqueIds = [...new Set(all.map(x => x.objection.id))];
+    const resolvedId = resolveIdPrefix(uniqueIds, objectionId, "objection");
+    const found = all.filter(x => x.objection.id === resolvedId);
     const disposition = { kind, argument: argument.trim(), at: new Date().toISOString(), artifactHash: currentProofHash(state) };
     for (const item of found)
         item.objection.humanDisposition = disposition;
-    humanDecision(state, "objection", `${kind === "override" ? "Overrode" : "Responded to"} objection ${objectionId}: ${argument.trim()}`);
+    humanDecision(state, "objection", `${kind === "override" ? "Overrode" : "Responded to"} objection ${resolvedId}: ${argument.trim()}`);
     state.revision++;
     StateSchema.parse(state);
     return found[0]!.objection;

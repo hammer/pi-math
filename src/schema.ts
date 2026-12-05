@@ -174,6 +174,7 @@ export const ProgressSchema = z.object({
     author: z.enum(["model", "human", "co-authored"]).optional(),
     pinned: z.boolean().optional(),
     steering: z.array(SteeringNoteSchema).max(32).optional(),
+    pendingObjections: z.array(ObjectionSchema).max(100).optional(),
 }).strict();
 export type Progress = z.infer<typeof ProgressSchema>;
 export function sectionAuthor(progress: Pick<Progress, "author"> | undefined): "model" | "human" | "co-authored" {
@@ -213,4 +214,30 @@ export function serious(objections: readonly Objection[]): boolean {
 }
 export function overriddenObjections(objections: readonly Objection[]): Objection[] {
     return objections.filter(o => o.humanDisposition?.kind === "override");
+}
+export function formatZodError(error: z.ZodError, context?: string): string {
+    const tagged = error as z.ZodError & { workerRole?: string; auditId?: string };
+    const ctx = context ?? tagged.workerRole;
+    const items = error.issues.slice(0, 5).map(issue => {
+        const path = issue.path.length ? `"${issue.path.join(".")}"` : "(root)";
+        return `${path}: ${issue.message}`;
+    });
+    const extra = error.issues.length > 5 ? ` (+${error.issues.length - 5} more)` : "";
+    const prefix = ctx ? `Invalid structured output from ${ctx}` : "Validation failed";
+    const auditNote = tagged.auditId ? ` (audit ${tagged.auditId})` : "";
+    return `${prefix}: ${items.join("; ")}${extra}${auditNote}`;
+}
+export function resolveIdPrefix(ids: readonly string[], query: string, label: string): string {
+    const q = query.trim();
+    if (!q)
+        throw new Error(`Unknown ${label} ${query}`);
+    if (ids.includes(q))
+        return q;
+    const exactCase = ids.filter(id => id.startsWith(q));
+    const matches = exactCase.length ? exactCase : ids.filter(id => id.toLowerCase().startsWith(q.toLowerCase()));
+    if (matches.length === 1)
+        return matches[0]!;
+    if (matches.length > 1)
+        throw new Error(`Ambiguous ${label} prefix "${q}" matches ${matches.length} entries (${matches.slice(0, 5).join(", ")}). Supply more characters.`);
+    throw new Error(`Unknown ${label} ${q}`);
 }

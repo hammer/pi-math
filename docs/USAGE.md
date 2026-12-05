@@ -12,12 +12,13 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 
 | Command | Effect |
 | --- | --- |
-| `/math help` | Show concise help. |
-| `/math setup [preset] [--apply]` | List or preview hosted/local presets; explicitly apply a cautious provider merge and session inference settings. |
-| `/math doctor [--json]` | Check declared model/auth/scope/context/budgets offline; show the parent separately. |
+| `/math help` | Show grouped command reference. |
+| `/math setup [preset\|current-model] [--apply]` | List or preview hosted/local presets or your active Pi model; apply writes a cautious provider merge (`models.json`), session inference settings, and project defaults (`.pi/math/settings.json`). |
+| `/math doctor [--json]` | Check declared model/auth/scope/endpoint/context/budgets offline; show the parent separately. |
 | `/math doctor --probe [--json]` | Send two bounded synthetic generation/review requests, at most 8,192 reserved output tokens; hosted calls may be billed. |
-| `/math start <question>` | Start a proof project; retain the previous project as an archived object. |
-| `/math status` | Inspect the current branch's state. |
+| `/math start <question>` | Start a proof project; archive the previous proof into `pastRuns` and reset proof-scoped alignments (retaining `theory.*` alignments). |
+| `/math status` | Inspect the current branch's state, gate obligations/tasks, section failures/objections, review-cone alignment, and past-run count. |
+| `/math show [route\|plan\|section <id>\|draft]` | Inspect the full route strategy, proof plan, section draft/objections, or assembled proof inline without exporting. |
 | `/math step` | Advance one phase or one eligible wave of sections. |
 | `/math run` | Advance until a human gate, completion, limit, or failure. |
 | `/math approve [reason]` | Approve the current route or plan. |
@@ -25,17 +26,20 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | `/math reexplore <reason>` | Archive the current attempt and search again with its feedback. |
 | `/math amend <new target>` | Archive and invalidate the old argument; start exploration on a new target. Existing explicit assumptions are retained; use a new project if those should change. |
 | `/math retry <reason>` | Reset exhausted local attempt counters on a blocked plan; preserve accepted sections. |
-| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and `baseArtifactHash` locking on file imports. |
-| `/math object <list\|add\|respond\|override> ...` | Inspect objections, add a sourced human objection, submit a rebuttal for critic review, or record a non-destructive visible human override. |
-| `/math audit [cone [id]\|align <id> <reason>\|dispute <id> <reason>]` | Compute the deterministic semantic Review Cone (suppressing internal proof-body bulk) and record hash-bound `human-aligned` / `disputed` status. |
+| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [--force-rebase] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and scoped per-section/whole-proof `baseArtifactHash` locking on file imports. |
+| `/math object <list\|add\|respond\|override> ...` | Inspect objections, add a sourced human objection (positional or `--section <id> --severity <...> --scope <...>` flags), submit a rebuttal, or record a non-destructive visible override (supports unique ID prefixes). |
+| `/math audit [cone [id]\|align <id> <reason>\|dispute <id> <reason>]` | Compute the deterministic semantic Review Cone (suppressing internal proof-body bulk) and record hash-bound `human-aligned` / `disputed` status (supports unique ID prefixes). |
 | `/math dataset <JSON path>` | Replace the discovery environment, retaining its previous run. |
 | `/math discover [run\|promote-def <name> <reason>]` | Execute one discovery round, a bounded episode, or promote a proposed definition into the typed AST vocabulary. |
 | `/math use-conjecture` | Start a proof project from the last conjecture, carrying active definitions and any MECA mechanism hypothesis into initial knowledge. |
 | `/math premise <reason>` | Promote the last machine-checked conjecture to background knowledge. |
-| `/math theory [list\|show\|add\|promote\|pin\|unpin\|deprecate]` | Manage the cross-project hash-addressed Theory Registry and bounded active working set (definitions/abstractions require concrete witnesses and non-examples before promotion). |
+| `/math theory [list\|show\|add\|promote [--pin]\|pin\|unpin\|deprecate]` | Manage the cross-project hash-addressed Theory Registry and bounded active working set (supports unique ID prefixes; definitions/abstractions require concrete witnesses and non-examples before promotion). |
 | `/math abstract <generalize\|refactor\|unify <ref1> <ref2> ...>` | Run lean post-proof vertical digestion (`generalize`, `refactor`) or cross-problem anti-unification (`unify`) into strictly unverified candidate theory entries. |
-| `/math config [JSON path]` | Display settings, or replace them from a validated JSON file. |
-| `/math profile compact` / `paper` | Set tree widths to `[4,2,1]` / `[16,8,5,1]`, sample size to 3 / 5. Other limits are retained. |
+| `/math runs` | List archived proof/discovery runs in `pastRuns` with short hash prefixes ready for `/math abstract unify`. |
+| `/math sessions` | List recoverable project checkpoints recorded in `.pi/math/sessions.json`. |
+| `/math restore <hash>` | Restore a validated checkpoint from `.pi/math/objects/` by unique hash prefix into the current Pi session branch. |
+| `/math config [JSON path]` | Display settings, or replace them from a validated JSON file and persist as project defaults. |
+| `/math profile single` / `compact` / `paper` | Set tree widths to `[1]` / `[4,2,1]` / `[16,8,5,1]` (2, 14, or 60 calls/stage with 1 reviewer) and persist as project defaults. |
 | `/math export [--blueprint] [--card]` | Create a fresh export directory containing `research.md`, `research.json`, `proof.tex`, `review-cone.md`, `blueprint.md`, and `collaboration-card.md`/`.json`. |
 | `/math cancel` | Abort work and retain completed checkpoints. |
 
@@ -108,8 +112,10 @@ The prover translates the bounded integer AST itself; it never runs model-writte
 
 ## Sessions and recovery
 
-Checkpoints are immutable SHA-256-addressed JSON objects. Pi custom entries store only references to them. Restoration walks `sessionManager.getBranch()`, so navigating to another branch does not reuse a global latest snapshot. Work is cancelled and awaited before switching/forking/navigating; late writes are rejected by a session epoch guard. Starting another question archives the previous state.
+Checkpoints are immutable SHA-256-addressed JSON objects. Pi custom entries store only references to them. Restoration walks `sessionManager.getBranch()`, so navigating to another branch does not reuse a global latest snapshot. Work is cancelled and awaited before switching/forking/navigating; late writes are rejected by a session epoch guard. Starting another question archives the previous state into `pastRuns` (inspectable with `/math runs`).
 
-Keep `.pi/math/objects` and the associated Pi session together. A missing, modified or invalid checkpoint fails closed with a visible error. Exports embed the referenced audit/evidence objects for offline review; the extension currently has no export-import command. A fresh project/session can start clean work without deleting previous evidence.
+Because Pi `0.85.1` only flushes a session `.jsonl` file after the first ordinary assistant reply, `pi-math` also maintains a read-only recovery ledger in `.pi/math/sessions.json` and project default settings in `.pi/math/settings.json` (used only when starting a fresh session with no branch checkpoint; Pi's branch entries always remain authoritative). If a `/math`-only session exits before Pi flushes its session file, run `/math sessions` and `/math restore <hash>` in a new session to recover any checkpoint directly into your branch.
+
+Keep `.pi/math/objects` and the associated Pi session together. A missing, modified or invalid checkpoint fails closed with a visible error. Exports embed the referenced audit/evidence objects for offline review. A fresh project/session can start clean work without deleting previous evidence.
 
 If a provider returns invalid JSON or a section exhausts attempts, read the error and inspect the export. Adjust the model, budget or strategy as appropriate. `/math retry` is for exhausted section work; `/math reexplore` changes the mathematical route. Formal proof outcomes never turn a free-form proof draft into a certified theorem automatically.

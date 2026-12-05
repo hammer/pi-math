@@ -28,7 +28,7 @@ npm install -g @earendil-works/pi-coding-agent@0.85.1
 pi --version
 ```
 
-We test Pi **0.85.1**. This repository is private: your GitHub credentials must have access. Ask for repository access if cloning says “not found”. From a directory where you keep projects:
+We test Pi **0.85.1**—verify `pi --version` prints `0.85.1` (older global installations such as `0.70.x` can fail silently when loading the extension). This repository is private: your GitHub credentials must have access. Ask for repository access if cloning says “not found”. From a directory where you keep projects:
 
 ```sh
 git clone https://github.com/hammer/pi-math.git
@@ -37,9 +37,11 @@ npm ci --ignore-scripts
 pi -e ./src/extension.ts
 ```
 
-You are now inside Pi. Commands beginning with `/` below go **inside Pi**, not in the terminal. Run `/math help`: you should see pi-math's commands. Use `/math setup` to list the supplied model choices.
+You are now inside Pi. Commands beginning with `/` below go **inside Pi**, not in the terminal. Run `/math help`: you should see pi-math's commands grouped by workflow stage. Use `/math setup` to list the supplied model choices (including `current-model` if you already authenticated a model in Pi).
 
-For regular use outside the checkout, `pi install git:github.com/hammer/pi-math` installs the extension; restart Pi or use `/reload`. Keep the checkout if you want the example files and evaluation commands.
+For regular use outside the checkout, `pi install git:github.com/hammer/pi-math` (or `pi install <source> -l` for a project-local install) installs the extension; approve project trust in Pi when prompted (or pass `--approve` for non-interactive runs) and restart Pi or use `/reload`. Keep the checkout if you want the `examples/*.json` fixtures and evaluation commands, which are not copied into external project directories.
+
+> **Tip on Pi session persistence:** Pi `0.85.1` writes its session `.jsonl` file only after the first ordinary assistant reply. `pi-math` always backs up checkpoints to `.pi/math/sessions.json` and project defaults to `.pi/math/settings.json`; if you close a `/math`-only session and want to resume it later, run `/math sessions` and `/math restore <hash>`.
 
 ## 3A. Connect a hosted model
 
@@ -134,11 +136,22 @@ After sections and global review succeed, the state becomes `awaiting-acceptance
 
 If you disagree, use `/math reexplore <why this route fails>` or `/math amend <corrected question>`. `/math cancel` stops active work. Never approve merely to make an error disappear.
 
-The onboarding presets use one candidate and one critic per stage (two calls, plus special calls and other stages). This makes a first session manageable. It is a smaller search than the research-paper-inspired profiles. Read [budgets](USAGE.md#configuration-and-budgets) before increasing breadth or reasoning time.
+You can inspect routes, plans, individual sections, and drafts inline without exporting via `/math show [route|plan|section <id>|draft]`.
+
+### Next steps: co-authoring, review cones, and theory reuse
+
+Once you are comfortable with the basic proof loop, try the collaborative and abstraction commands:
+
+1. **Edit or steer a section:** Run `/math export --blueprint`, copy a section's hash-locked block (`<!-- pi-math-base-hash: ... -->`) into a project-local `.md` file, edit it, and apply with `/math edit section <id> --file @path.md` (which pins your section and invalidates only downstream dependents), or steer the model with `/math edit steer <id> <guidance>`.
+2. **Audit semantic bottlenecks:** Run `/math audit cone` to focus only on definitions, assumptions, citations, and conclusion interfaces, then sign off with `/math audit align <node-prefix> <reason>`.
+3. **Digest & reuse abstractions:** After an accepted proof, run `/math abstract generalize` or `/math abstract refactor`, inspect candidates with `/math theory show <prefix>`, promote and pin useful lemmas with `/math theory promote <prefix> --pin <reason>`, and unify across archived proofs (listed via `/math runs`) using `/math abstract unify current <pastRunHash>`.
+4. **Export a Collaboration Card:** Run `/math export --card` to produce `collaboration-card.md` and `collaboration-card.json` separating human edits, model review, semantic alignment, and formal checks.
+
+The onboarding presets (and `/math profile single`) use one candidate and one critic per stage (two calls, plus special calls and other stages). Applied settings are saved to `.pi/math/settings.json` as project defaults so new sessions retain your chosen model, profile, and `localOnly` flag. Read [budgets](USAGE.md#configuration-and-budgets) before increasing breadth or reasoning time.
 
 ## Try the discovery example without a model
 
-From the checkout, the following Pi commands run the supplied symbolic search and exact checks. No model or API credit is needed:
+From a **git checkout of this repository** (the `examples/` directory is only in the repo checkout, not inside unrelated projects after `pi install`), the following Pi commands run the supplied symbolic search and exact checks. No model or API credit is needed:
 
 ```text
 /math config examples/symbolic-config.json

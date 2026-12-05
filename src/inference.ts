@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { generationFor, parseJson, type Config } from "./schema.ts";
+import { formatZodError, generationFor, parseJson, type Config } from "./schema.ts";
 export interface WorkerRequest {
     id: string;
     role: string;
@@ -88,7 +88,7 @@ export class Broker {
     private stop = new AbortController();
     private serial = 0;
     private runId = randomUUID();
-    constructor(readonly worker: Worker, readonly config: Config, readonly audit: AuditSink = async () => { }, readonly signal?: AbortSignal) {
+    constructor(readonly worker: Worker, readonly config: Config, readonly audit: AuditSink = async () => { }, readonly signal?: AbortSignal, readonly onProgress?: (info: { role: string; call: number; maxCalls: number }) => void) {
         this.limiter = new Semaphore(config.concurrency);
     }
     cancel(): void { this.stop.abort(); }
@@ -117,6 +117,7 @@ export class Broker {
             this.usage.calls++;
             this.usage.reservedOutputTokens += maxOutputTokens;
             reserved = true;
+            this.onProgress?.({ role, call: this.usage.calls, maxCalls: this.config.maxCalls });
             const cancelled = new Promise<never>((_, reject) => {
                 cancelListener = () => reject(timeout.signal.aborted ? new Error("Worker timed out") : abortError());
                 signal.addEventListener("abort", cancelListener, { once: true });
@@ -134,10 +135,23 @@ export class Broker {
                 this.usage.output += u.output;
                 this.usage.reportedCost += u.cost;
             }
-            return parseJson(response.text, schema);
+            try {
+                return parseJson(response.text, schema);
+            }
+            catch (parseError) {
+                if (parseError instanceof z.ZodError) {
+                    const tagged = parseError as z.ZodError & { workerRole?: string; auditId?: string };
+                    tagged.workerRole = role;
+                    tagged.auditId = id;
+                    throw tagged;
+                }
+                if (parseError instanceof SyntaxError)
+                    throw new Error(`Invalid JSON from ${role}: ${parseError.message}`);
+                throw parseError;
+            }
         }
         catch (error) {
-            failure = error instanceof Error ? error.message : String(error);
+            failure = error instanceof z.ZodError ? formatZodError(error, role) : error instanceof Error ? error.message : String(error);
             throw error;
         }
         finally {

@@ -9,6 +9,15 @@ const SAMPLING = new Set(["temperature", "top_p", "top_k", "min_p", "presence_pe
 const OPENAI_APIS = ["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"];
 const LEVELS: Effort[] = ["high", "medium", "low", "xhigh", "max", "minimal"];
 
+function redactErrorDetail(raw: string): string {
+    return raw
+        .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+        .replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})\b/g, "[REDACTED]")
+        .replace(/(api[_-]?key|authorization|token)\s*[:=]\s*["']?[^\s"',}]+["']?/gi, "$1=[REDACTED]")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 320);
+}
 export function isLoopback(baseUrl: string): boolean {
     try {
         const u = new URL(baseUrl);
@@ -164,8 +173,13 @@ export class PiWorker implements Worker {
             systemPrompt: request.system,
             messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }], tools: [],
         }, options);
-        if (response.stopReason !== "stop")
-            throw new Error(`Research worker ended with ${response.stopReason}. ${response.stopReason === "length" ? "Reasoning may have consumed the output budget; increase the combined cap or reduce effort." : "Run /math doctor and check server/auth/model compatibility."}`);
+        if (response.stopReason !== "stop") {
+            const origin = model.baseUrl ? (() => { try { return new URL(model.baseUrl).origin; } catch { return null; } })() : null;
+            const rawDetail = typeof (response as { errorMessage?: unknown }).errorMessage === "string" ? redactErrorDetail((response as { errorMessage: string }).errorMessage) : "";
+            const detail = rawDetail ? `: ${rawDetail}` : "";
+            const target = `${model.provider}/${model.id}${origin ? ` (${origin})` : ""}`;
+            throw new Error(`Research worker ended with ${response.stopReason} [${target}]${detail}. ${response.stopReason === "length" ? "Reasoning may have consumed the output budget; increase the combined cap or reduce effort." : "Run /math doctor and check server/auth/model compatibility."}`);
+        }
         if (response.content.some(c => c.type === "toolCall")) throw new Error("Tool calls are not allowed in isolated research workers");
         const text = response.content.filter(c => c.type === "text").map(c => c.text).join("\n");
         if (!text.trim()) throw new Error("The model returned no final answer. Check reasoning/output limits and the server's reasoning parser.");

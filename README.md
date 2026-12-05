@@ -12,13 +12,13 @@ Already running Pi with this extension? Use `/math setup` to choose a preset, pr
 
 ## Install
 
-Requires **Node 22.19+** and **Pi 0.85.1**; the integration is tested against that published version. With GitHub credentials that can read this repository:
+Requires **Node 22.19+** and **Pi 0.85.1** (`pi --version`); the integration is tested against that published version, and older global Pi binaries can fail silently when loading the extension. With GitHub credentials that can read this repository:
 
 ```sh
 pi install git:github.com/hammer/pi-math
 ```
 
-Then start Pi, or run `/reload` in an existing session. Pi resolves the package's extension entry and runtime dependencies. Alternatively, for development:
+For a project-local install, pass `-l` (`pi install <source> -l`) and approve project trust in Pi when prompted (or pass `--approve` in non-interactive runs). Then start Pi, or run `/reload` in an existing session. Pi resolves the package's extension entry and runtime dependencies. Alternatively, for development (and to access `examples/*.json`):
 
 ```sh
 git clone https://github.com/hammer/pi-math.git
@@ -27,25 +27,32 @@ npm ci --ignore-scripts
 pi -e ./src/extension.ts
 ```
 
-Use a project you trust in Pi. Follow the setup guide to select a model; hosted providers need authentication and local providers need a running server. Nested workers use Pi's model registry and scoped-model restrictions. They have isolated contexts and no tools.
+Use a project you trust in Pi. Follow the setup guide to select a model (or use `/math setup current-model --apply` if you already authenticated a model in Pi); hosted providers need authentication and local providers need a running server. Nested workers use Pi's model registry and scoped-model restrictions. They have isolated contexts and no tools.
 
 ## Work on a proof
 
 ```text
 /math start Prove that every finite subgroup of the multiplicative group of a field is cyclic.
 /math run
-/math status
+/math show route
 ```
 
-The run stops at a human gate. Inspect the proposed mechanism, assumptions, obligations, and objections. If the route is suitable, use `/math approve <reason>`, then `/math run`. Inspect and approve the section plan at the next gate. Further runs construct eligible sections, retry local failures, and review the assembled proof. Budgets or errors can stop a run earlier; `/math status` explains the state.
+The run stops at a human gate. `/math status` summarizes the route, obligations, gateway test, objections, and review-cone alignment; `/math show [route|plan|section <id>|draft]` prints full details inline without exporting first. If the route is suitable, use `/math approve <reason>`, then `/math run`. Inspect and approve the section plan at the next gate. Further runs construct eligible sections, retry local failures, and review the assembled proof. Budgets or errors can stop a run earlier; `/math status` explains the state.
 
-Use `/math reexplore <reason>` when the central idea fails, or `/math amend <new target>` to change the problem and invalidate the current argument. Record reusable observations through the `math_note` tool. After global review succeeds, `/math accept <reason>` records **human acceptance**, which is separate from a formal certificate. `/math export` writes the draft and complete audit as Markdown, LaTeX, and JSON.
+### Co-proving, semantic review, Theory Registry, and abstraction
 
-The original default `[4, 2, 1]` sampling tree is deliberately small. Onboarding presets use `[1]` with one critic (two calls per stage) for a more manageable first session. Every node is separately reviewed. A single stage with one reviewer uses 14 model calls, plus any stage-specific knowledge curation. `/math config` displays limits; `/math cancel` cancels current work. Read [configuration and budgets](docs/USAGE.md#configuration-and-budgets) before increasing widths.
+- **Human co-authoring & steering:** Export a living blueprint with `/math export --blueprint`, edit a section in a project-local `.md` file using its scoped `<!-- pi-math-base-hash: ... -->` lock, and apply with `/math edit section <id> --file @path.md` (auto-pinning the section and invalidating only downstream dependents), or steer a section with `/math edit steer <id> <guidance>`.
+- **Non-destructive objections & semantic review cone:** Inspect or inject objections with `/math object list|add|respond|override`, audit semantic bottlenecks with `/math audit cone`, and record hash-bound sign-offs with `/math audit align <id> <reason>`. Unique ID prefixes work across `object`, `audit`, and `theory` commands.
+- **Persistent Theory Registry & abstraction digestion:** After a proof has accepted sections, extract hypotheses/abstractions via `/math abstract generalize` or helper lemmas via `/math abstract refactor`. Inspect with `/math theory show <prefix>`, promote and pin for reuse across future theorems with `/math theory promote <prefix> --pin <reason>`, list archived theorems with `/math runs`, and synthesize cross-theorem interfaces/analogies/obstructions with `/math abstract unify current <pastRunHash>`.
+- **Acceptance & Collaboration Card:** After global review succeeds, `/math accept <reason>` records **human acceptance**, distinct from a formal certificate. `/math export [--blueprint] [--card]` writes `research.md`, `proof.tex`, `research.json`, `review-cone.md`, `blueprint.md`, and `collaboration-card.md`/`.json`.
+
+Use `/math reexplore <reason>` when the central idea fails, or `/math amend <new target>` to change the problem and invalidate the current argument. Record reusable observations through the `math_note` tool.
+
+The original default `[4, 2, 1]` sampling tree (`compact`) uses 14 calls/stage with one reviewer; `paper` uses `[16, 8, 5, 1]` (60 calls/stage); onboarding presets and `/math profile single` use `[1]` (2 calls/stage) for a manageable first session. Settings applied via `/math setup --apply`, `/math config`, or `/math profile` persist as project defaults in `.pi/math/settings.json` for future sessions. `/math sessions` and `/math restore <hash>` recover checkpoints from `.pi/math/` if a `/math`-only Pi session exited before Pi flushed a `.jsonl` transcript. `/math config` displays limits; `/math cancel` cancels current work. Read [configuration and budgets](docs/USAGE.md#configuration-and-budgets) before increasing widths.
 
 ## Explore conjectures
 
-From this checkout, an offline symbolic policy can run without model credentials:
+From a **git checkout of this repository** (these sample files are not copied into unrelated projects after `pi install`), an offline symbolic policy can run without model credentials:
 
 ```text
 /math config examples/symbolic-config.json
