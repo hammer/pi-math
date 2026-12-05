@@ -3,24 +3,44 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { hash } from "./store.ts";
-import { variables, type Expr } from "./expressions.ts";
+import { expandDefinitions, referencedDefinitions, variables, type DefinitionEnv, type Expr } from "./expressions.ts";
 import type { Prover, ProofFeedback } from "./certificate.ts";
-export function leanSource(expr: Expr, premises: readonly Expr[]): string {
-    const names = [...new Set([...variables(expr), ...premises.flatMap(variables)])].sort();
+export function leanSource(expr: Expr, premises: readonly Expr[], defs: DefinitionEnv = {}): string {
+    const names = [...new Set([...variables(expr, defs), ...premises.flatMap(p => variables(p, defs))])].sort();
     const index = new Map(names.map((name, i) => [name, `x${i}`]));
+    // Collect referenced definitions in topological dependency order with safe identifiers (d0, d1, ...).
+    const orderedDefs: string[] = [];
+    const seenDefs = new Set<string>();
+    function visitDef(name: string) {
+        if (seenDefs.has(name))
+            return;
+        if (!Object.hasOwn(defs, name))
+            throw new Error(`Unknown definition ${name}`);
+        expandDefinitions({ kind: "def", name }, defs); // enforce acyclicity & depth bounds
+        for (const dep of referencedDefinitions(defs[name]!))
+            visitDef(dep);
+        seenDefs.add(name);
+        orderedDefs.push(name);
+    }
+    for (const name of [...referencedDefinitions(expr), ...premises.flatMap(referencedDefinitions)])
+        visitDef(name);
+    const defIndex = new Map(orderedDefs.map((name, i) => [name, `d${i}`]));
     function render(e: Expr): string {
         if (e.kind === "int")
             return `(${e.value} : Int)`;
         if (e.kind === "var")
             return index.get(e.name)!;
+        if (e.kind === "def")
+            return defIndex.get(e.name)!;
         if (e.kind === "not")
             return `(¬ ${render(e.arg)})`;
         const symbol = { add: "+", sub: "-", mul: "*", eq: "=", and: "∧", implies: "→" }[e.kind];
         return `(${render(e.left)} ${symbol} ${render(e.right)})`;
     }
     const quantified = names.length ? `∀ (${names.map(n => index.get(n)).join(" ")} : Int), ` : "";
+    const letBindings = orderedDefs.map(name => `let ${defIndex.get(name)!} : Int := ${render(defs[name]!)}; `).join("");
     const goal = [...premises.map(render), render(expr)].join(" → ");
-    return `import Mathlib\nset_option autoImplicit false\n\ntheorem piMathClaim : ${quantified}${goal} := by\n  intros\n  first | omega | (simp_all; ring_nf at *; omega)\n\n#print axioms piMathClaim\n`;
+    return `import Mathlib\nset_option autoImplicit false\n\ntheorem piMathClaim : ${quantified}${letBindings}${goal} := by\n  intros\n  first | omega | (simp_all; ring_nf at *; omega)\n\n#print axioms piMathClaim\n`;
 }
 export interface ProcessResult {
     stdout: string;
@@ -78,8 +98,8 @@ export function cleanLeanAxioms(stdout: string): boolean {
 /** Trusted locally configured Lake project. Generated source contains no model code. */
 export class LeanProver implements Prover {
     constructor(readonly project: string, readonly timeoutMs = 30000, readonly executable = "lake") { }
-    async prove(expr: Expr, premises: readonly Expr[], signal?: AbortSignal): Promise<ProofFeedback> {
-        const source = leanSource(expr, premises), dir = await mkdtemp(join(tmpdir(), "pi-math-lean-"));
+    async prove(expr: Expr, premises: readonly Expr[], signal?: AbortSignal, defs: DefinitionEnv = {}): Promise<ProofFeedback> {
+        const source = leanSource(expr, premises, defs), dir = await mkdtemp(join(tmpdir(), "pi-math-lean-"));
         try {
             const file = join(dir, "Claim.lean");
             await writeFile(file, source, { mode: 0o600 });

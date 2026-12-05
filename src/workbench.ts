@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { StateSchema, ConfigSchema, Id, Text, type ResearchState } from "./schema.ts";
 import { ObjectStore, type BranchEntry } from "./store.ts";
-import { DatasetSchema, ControlsSchema, parseDataset, checkedFeedback, type DiscoveryState } from "./discovery.ts";
-import { ExprSchema, parseExpr } from "./expressions.ts";
+import { DatasetSchema, ControlsSchema, DiscoveryDiagnosticsSchema, MechanismSchema, parseDataset, checkedFeedback, type DiscoveryState } from "./discovery.ts";
+import { ExprSchema, FeatureName, parseExpr, validateDefinitionEnv } from "./expressions.ts";
 import type { CertificateTree } from "./certificate.ts";
 const Address = z.string().regex(/^[a-f0-9]{64}$/);
 const CertificateTreeSchema: z.ZodType<CertificateTree> = z.lazy(() => z.union([
@@ -21,10 +21,13 @@ const DiscoverySchema = z.object({
         index: z.number().int().nonnegative(), premises: z.array(ExprSchema), weightsBefore: DatasetSchema.shape.patches, weightsAfter: DatasetSchema.shape.patches,
         controls: ControlsSchema, atoms: z.array(z.object({ id: z.string(), expression: ExprSchema, description: z.string(), patch: z.string(), accuracy: z.number().min(0).max(1) }).strict()),
         conjecture: ExprSchema, rationale: z.string(),
+        mechanism: MechanismSchema.optional(),
+        diagnostics: DiscoveryDiagnosticsSchema.optional(),
         evidence: z.object({ tested: z.number().int().nonnegative(), counterexamples: z.array(z.string()), allDataTrue: z.boolean(), accuracy: z.number().min(0).max(1), nondegenerate: z.boolean(), reasons: z.array(z.string()) }).strict(),
         proof: FeedbackSchema, reward: z.object({ conjecturer: z.number().finite(), skeptic: z.number().finite() }).strict(), skepticReason: z.string(),
     }).strict()).max(50),
     definitions: z.array(z.object({ name: z.string(), expression: ExprSchema, meaning: z.string(), round: z.number().int().nonnegative() }).strict()),
+    activeDefinitions: z.record(FeatureName, ExprSchema).optional(),
     controls: ControlsSchema, status: z.enum(["active", "candidate-found", "exhausted"]), maxRounds: z.number().int().min(1).max(50),
     ablations: z.object({ dynamicData: z.boolean(), proofFeedback: z.boolean(), controller: z.boolean() }).strict(),
 }).strict();
@@ -108,10 +111,13 @@ export function migrateWorkbenchV1toV2(v1: WorkbenchV1): Workbench {
 }
 function validateDiscoveryInvariants(d: DiscoveryState): void {
     parseDataset(d.dataset);
+    const defs = d.activeDefinitions ?? {};
+    if (Object.keys(defs).length)
+        validateDefinitionEnv(defs, d.dataset.features);
     for (const round of d.rounds) {
-        parseExpr(round.conjecture, d.dataset.features);
-        round.premises.forEach(p => parseExpr(p, d.dataset.features));
-        checkedFeedback(round.conjecture, round.premises, round.proof);
+        parseExpr(round.conjecture, d.dataset.features, defs);
+        round.premises.forEach(p => parseExpr(p, d.dataset.features, defs));
+        checkedFeedback(round.conjecture, round.premises, round.proof, defs);
     }
     if (d.status === "candidate-found" && !(d.rounds.at(-1)?.proof.rho === 1 && d.rounds.at(-1)?.evidence.nondegenerate))
         throw new Error("Invalid discovery termination claim");

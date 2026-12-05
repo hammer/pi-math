@@ -10,7 +10,7 @@ import { StageRunner } from "./tree.ts";
 import { ObjectStore, hash } from "./store.ts";
 import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, humanDecision } from "./proof.ts";
 import { ConfigSchema, KnowledgeSchema, maxActiveTheoryFor } from "./schema.ts";
-import { DiscoveryEngine, newDiscovery, parseDataset, assess, checkedFeedback } from "./discovery.ts";
+import { DiscoveryEngine, newDiscovery, parseDataset, assess, checkedFeedback, promoteDiscoveryDefinition } from "./discovery.ts";
 import { parseExpr, formatExpr, canonical } from "./expressions.ts";
 import { AlgebraProver } from "./certificate.ts";
 import { LeanProver } from "./lean.ts";
@@ -192,11 +192,11 @@ export default function mathExtension(pi: ExtensionAPI): void {
     async function check(ctx: ExtensionContext, signal: AbortSignal, expression: string) {
         if (!w.discovery)
             throw new Error("Load a dataset to define the features and premises");
-        const d = w.discovery.dataset, expr = parseExpr(JSON.parse(expression), d.features), empirical = assess(expr, d), proof = await prover().prove(expr, d.premises, signal);
-        checkedFeedback(expr, d.premises, proof);
+        const d = w.discovery.dataset, defs = w.discovery.activeDefinitions ?? {}, expr = parseExpr(JSON.parse(expression), d.features, defs), empirical = assess(expr, d, defs), proof = await prover().prove(expr, d.premises, signal, defs);
+        checkedFeedback(expr, d.premises, proof, defs);
         if (proof.rho === 1 && empirical.counterexamples.length)
             throw new Error("Certificate contradicts exact examples; stop and inspect the environment");
-        const evidence = { expression: expr, premises: d.premises, empirical, proof };
+        const evidence = { expression: expr, premises: d.premises, definitions: defs, empirical, proof };
         const key = await store!.put(evidence);
         w.evidence.push(key);
         await save(ctx);
@@ -469,14 +469,41 @@ export default function mathExtension(pi: ExtensionAPI): void {
                         case "dataset":
                             await importDataset(ctx, rest);
                             break;
-                        case "discover":
+                        case "discover": {
+                            const [sub, defName, ...reasonParts] = pieces;
+                            if (sub === "promote-def") {
+                                if (!w.discovery) throw new Error("Load a discovery dataset first");
+                                const reason = reasonParts.join(" ").trim();
+                                if (!defName || !reason) throw new Error("Use /math discover promote-def <name> <reason>");
+                                const found = [...w.discovery.definitions].reverse().find(d => d.name === defName);
+                                if (!found) throw new Error(`No proposed discovery definition named ${defName}`);
+                                promoteDiscoveryDefinition(w.discovery, found.name, found.expression);
+                                w.humanEvents.push({ action: "promote-discovery-def", reason: `${defName}: ${reason}`, at: new Date().toISOString(), artifactHash: hash(found) });
+                                await save(ctx);
+                                break;
+                            }
                             await discover(ctx, signal, rest === "run");
                             break;
+                        }
                         case "use-conjecture": {
                             const d = w.discovery, last = d?.rounds.at(-1);
                             if (!d || !last)
                                 throw new Error("No discovery conjecture");
-                            await replaceProof(ctx, `For integer features ${d.dataset.features.join(", ")}, establish ${formatExpr(last.conjecture)}`, d.dataset.premises.map(formatExpr));
+                            const defList = Object.entries(d.activeDefinitions ?? {}).map(([name, expr]) => `${name} := ${formatExpr(expr)}`);
+                            const defPrefix = defList.length ? ` with definitions ${defList.join("; ")}` : "";
+                            await replaceProof(ctx, `For integer features ${d.dataset.features.join(", ")}${defPrefix}, establish ${formatExpr(last.conjecture)}`, d.dataset.premises.map(formatExpr));
+                            if (last.mechanism && w.proof) {
+                                addKnowledge(w.proof, KnowledgeSchema.parse({
+                                    id: `k-mech-${randomUUID().slice(0, 8)}`,
+                                    kind: "observation",
+                                    statement: `Proposed ${last.mechanism.kind} mechanism: ${last.mechanism.explanation} (falsification regime: ${last.mechanism.falsificationRegime})`,
+                                    hypotheses: d.dataset.premises.map(formatExpr),
+                                    status: "unverified",
+                                    sources: [`discovery:${d.id}:round-${last.index + 1}`],
+                                    caveats: ["Carried over from discovery mechanism hypothesis; requires independent proof."],
+                                }));
+                                await save(ctx);
+                            }
                             break;
                         }
                         case "premise": {
@@ -485,8 +512,9 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                 throw new Error("Only a machine-checked last conjecture can be promoted");
                             if (!rest)
                                 throw new Error("Explain why this should become background knowledge");
-                            checkedFeedback(last.conjecture, last.premises, last.proof);
-                            if (d.dataset.premises.some(p => canonical(p) === canonical(last.conjecture)))
+                            const defs = d.activeDefinitions ?? {};
+                            checkedFeedback(last.conjecture, last.premises, last.proof, defs);
+                            if (d.dataset.premises.some(p => canonical(p, defs) === canonical(last.conjecture, defs)))
                                 throw new Error("Already a premise");
                             d.dataset.premises.push(last.conjecture);
                             parseDataset(d.dataset);

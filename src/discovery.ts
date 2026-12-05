@@ -1,10 +1,26 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { hash } from "./store.ts";
-import { ExprSchema, parseExpr, typeOf, evaluate, canonical, tautology, size, type Expr, FeatureName } from "./expressions.ts";
-import { certify, verifyCertificate, type Prover, type ProofFeedback } from "./certificate.ts";
+import { ExprSchema, expandDefinitions, parseExpr, typeOf, evaluate, canonical, tautology, size, referencedDefinitions, validateDefinitionEnv, type DefinitionEnv, type Expr, FeatureName } from "./expressions.ts";
+import { certificateComplexity, certify, linear, proportionalLinear, verifyCertificate, type Prover, type ProofFeedback } from "./certificate.ts";
 import { leanSource, cleanLeanAxioms } from "./lean.ts";
 import { settleAll } from "./inference.ts";
+export const MechanismSchema = z.object({
+    kind: z.enum(["invariant", "conservation", "monotonicity", "obstruction", "structural"]),
+    explanation: z.string().trim().min(1).max(4000),
+    falsificationRegime: z.string().trim().min(1).max(4000),
+}).strict();
+export type DiscoveryMechanism = z.infer<typeof MechanismSchema>;
+export const DiscoveryDiagnosticsSchema = z.object({
+    statementSize: z.number().int().positive(),
+    expandedSize: z.number().int().positive(),
+    proofComplexity: z.number().int().nonnegative(),
+    compressionRatio: z.number().finite().nonnegative(),
+    premiseNovelty: z.union([z.literal(0), z.literal(1)]),
+    dataSupport: z.number().min(0).max(1),
+    usesDefinitions: z.array(FeatureName).max(16),
+}).strict();
+export type DiscoveryDiagnostics = z.infer<typeof DiscoveryDiagnosticsSchema>;
 const Weight = z.number().finite().min(0).max(1);
 const RowSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/), values: z.record(FeatureName, z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER)) }).strict();
 export const DatasetSchema = z.object({
@@ -49,11 +65,11 @@ function validatePatch(patch: Patch, count: number): void {
 }
 export function visibleRows(d: Dataset, weights: readonly number[]): VisibleRow[] { return d.rows.flatMap((row, i) => weights[i]! > 0 ? [{ ...row, weight: weights[i]! }] : []); }
 export function unionWeights(d: Dataset): number[] { return d.rows.map((_, i) => Math.max(...d.patches.map(p => p.weights[i]!))); }
-export function weightedAccuracy(expr: Expr, rows: readonly VisibleRow[]): number {
+export function weightedAccuracy(expr: Expr, rows: readonly VisibleRow[], defs: DefinitionEnv = {}): number {
     const mass = rows.reduce((s, r) => s + r.weight, 0);
     if (!mass)
         throw new Error("No weighted data");
-    return rows.reduce((s, r) => s + (evaluate(expr, r.values) === true ? r.weight : 0), 0) / mass;
+    return rows.reduce((s, r) => s + (evaluate(expr, r.values, defs) === true ? r.weight : 0), 0) / mass;
 }
 export interface EmpiricalEvidence {
     tested: number;
@@ -63,32 +79,32 @@ export interface EmpiricalEvidence {
     nondegenerate: boolean;
     reasons: string[];
 }
-export function assess(expr: Expr, d: Dataset): EmpiricalEvidence {
-    parseExpr(expr, d.features);
-    if (typeOf(expr, d.features) !== "boolean")
+export function assess(expr: Expr, d: Dataset, defs: DefinitionEnv = {}): EmpiricalEvidence {
+    parseExpr(expr, d.features, defs);
+    if (typeOf(expr, d.features, defs) !== "boolean")
         throw new Error("Conjecture must be a proposition");
-    const applicable = d.rows.filter(r => d.premises.every(p => evaluate(p, r.values) === true));
-    const failures = applicable.filter(r => evaluate(expr, r.values) !== true).map(r => r.id);
+    const applicable = d.rows.filter(r => d.premises.every(p => evaluate(p, r.values, defs) === true));
+    const failures = applicable.filter(r => evaluate(expr, r.values, defs) !== true).map(r => r.id);
     const reasons: string[] = [];
     if (!applicable.length)
         reasons.push("no-premise-witness");
-    if (d.premises.some(p => canonical(p) === canonical(expr)))
+    if (d.premises.some(p => canonical(p, defs) === canonical(expr, defs)))
         reasons.push("known-premise");
-    // A syntactically different rearrangement of one supplied equality is still
+    // A syntactically different rearrangement (or def-wrapped alias) of one supplied equality is still
     // background knowledge, not a discovered concept.  Keep combinations of
     // multiple premises eligible: those are exactly where useful derived
     // invariants such as Euler/Betti relations can appear.
-    if (d.premises.some(p => certify(expr, [p])))
+    if (d.premises.some(p => certify(expr, [p], defs)))
         reasons.push("known-premise-consequence");
-    if (tautology(expr))
+    if (tautology(expr, defs))
         reasons.push("propositional-tautology");
-    if (certify(expr, []))
+    if (certify(expr, [], defs))
         reasons.push("algebraic-tautology");
-    if (expr.kind === "implies" && certify(expr.right, d.premises))
+    if (expr.kind === "implies" && certify(expr.right, d.premises, defs))
         reasons.push("irrelevant-antecedent");
     function witness(e: Expr, rows: typeof applicable): void {
         if (e.kind === "implies") {
-            const satisfying = rows.filter(r => evaluate(e.left, r.values) === true);
+            const satisfying = rows.filter(r => evaluate(e.left, r.values, defs) === true);
             if (!satisfying.length)
                 reasons.push("vacuous-antecedent");
             witness(e.right, satisfying);
@@ -149,6 +165,7 @@ export function expandScaffold(tree: Scaffold, atoms: readonly Atom[], depth = 0
 export interface FeatureInput {
     description: string;
     features: string[];
+    activeDefinitions?: DefinitionEnv;
     patch: string;
     rows: VisibleRow[];
     controls: Controls;
@@ -186,6 +203,7 @@ export interface Policy {
     }>;
     scaffold(input: {
         features: string[];
+        activeDefinitions?: DefinitionEnv;
         atoms: Atom[];
         rows: VisibleRow[];
         controls: Controls;
@@ -194,6 +212,7 @@ export interface Policy {
     }): Promise<{
         expression: Scaffold;
         reason: string;
+        mechanism?: DiscoveryMechanism | undefined;
     }>;
     skeptic(input: {
         dataset: Dataset;
@@ -218,6 +237,8 @@ export interface DiscoveryRound {
     atoms: Atom[];
     conjecture: Expr;
     rationale: string;
+    mechanism?: DiscoveryMechanism | undefined;
+    diagnostics?: DiscoveryDiagnostics | undefined;
     evidence: EmpiricalEvidence;
     proof: ProofFeedback;
     reward: {
@@ -232,6 +253,7 @@ export interface DiscoveryState {
     dataset: Dataset;
     rounds: DiscoveryRound[];
     definitions: Definition[];
+    activeDefinitions?: Record<string, Expr> | undefined;
     controls: Controls;
     status: "active" | "candidate-found" | "exhausted";
     maxRounds: number;
@@ -240,6 +262,37 @@ export interface DiscoveryState {
         proofFeedback: boolean;
         controller: boolean;
     };
+}
+/** Human-only promotion of a named definition into the discovery vocabulary with algebraic deduplication. */
+export function promoteDiscoveryDefinition(state: DiscoveryState, name: string, expression: Expr): void {
+    FeatureName.parse(name);
+    const current = { ...(state.activeDefinitions ?? {}) };
+    if (Object.hasOwn(current, name))
+        throw new Error(`Discovery definition ${name} already exists`);
+    if (state.dataset.features.includes(name))
+        throw new Error(`Definition ${name} collides with raw dataset feature`);
+    if (Object.keys(current).length >= 8)
+        throw new Error("Active discovery definitions limit (8) reached");
+    const parsed = parseExpr(expression, state.dataset.features, current);
+    if (typeOf(parsed, state.dataset.features, current) !== "integer")
+        throw new Error(`Definition ${name} must be an integer-valued expression`);
+    const form = linear(parsed, current);
+    if (form) {
+        const nonConstTerms = [...form.entries()].filter(([k, c]) => k !== "" && c !== 0n);
+        if (!nonConstTerms.length)
+            throw new Error(`Definition ${name} is a constant expression`);
+        if (nonConstTerms.length === 1)
+            throw new Error(`Definition ${name} is proportional to a single raw feature (${nonConstTerms[0]![0]})`);
+        for (const [existingName, existingExpr] of Object.entries(current)) {
+            const existingForm = linear(existingExpr, current);
+            if (existingForm && proportionalLinear(form, existingForm))
+                throw new Error(`Definition ${name} is algebraically proportional to existing definition ${existingName}`);
+        }
+    }
+    const next = { ...current, [name]: parsed };
+    validateDefinitionEnv(next, state.dataset.features);
+    state.activeDefinitions = next;
+    state.status = "active";
 }
 export function newDiscovery(dataset: Dataset, maxRounds = 10): DiscoveryState {
     z.number().int().min(1).max(50).parse(maxRounds);
@@ -268,18 +321,34 @@ export function updatePatches(d: Dataset, updates: {
     next.forEach(p => validatePatch(p, d.rows.length));
     return next;
 }
-export function checkedFeedback(expr: Expr, premises: Expr[], proof: ProofFeedback): void {
+export function checkedFeedback(expr: Expr, premises: Expr[], proof: ProofFeedback, defs: DefinitionEnv = {}): void {
     if (proof.statementHash !== hash(expr) || proof.premisesHash !== hash(premises))
         throw new Error("Prover feedback is bound to a different statement or premise set");
     if (proof.rho !== (proof.outcome === "certified" || proof.outcome === "lean-checked" ? 1 : 0))
         throw new Error("Inconsistent prover feedback");
-    if (proof.outcome === "certified" && (!proof.certificate || !verifyCertificate(expr, premises, proof.certificate)))
+    if (proof.outcome === "certified" && (!proof.certificate || !verifyCertificate(expr, premises, proof.certificate, defs)))
         throw new Error("Invalid algebra certificate");
     if (proof.outcome === "lean-checked") {
         const e = proof.execution;
-        if (!e || e.sourceHash !== hash(leanSource(expr, premises)) || e.exitCode !== 0 || !cleanLeanAxioms(e.stdout))
+        if (!e || e.sourceHash !== hash(leanSource(expr, premises, defs)) || e.exitCode !== 0 || !cleanLeanAxioms(e.stdout))
             throw new Error("Invalid Lean execution evidence for this goal");
     }
+}
+export function computeDiagnostics(conjecture: Expr, evidence: EmpiricalEvidence, proof: ProofFeedback, defs: DefinitionEnv = {}): DiscoveryDiagnostics {
+    const stmtSize = size(conjecture);
+    const expanded = referencedDefinitions(conjecture).length ? expandDefinitions(conjecture, defs) : conjecture;
+    const expandedSize = size(expanded);
+    const proofComplexity = proof.certificate ? certificateComplexity(proof.certificate) : proof.rho === 1 ? 1 : 0;
+    const compressionRatio = proofComplexity > 0 ? Number((proofComplexity / Math.max(1, stmtSize)).toFixed(4)) : 0;
+    return {
+        statementSize: stmtSize,
+        expandedSize,
+        proofComplexity,
+        compressionRatio,
+        premiseNovelty: evidence.nondegenerate ? 1 : 0,
+        dataSupport: evidence.accuracy,
+        usesDefinitions: referencedDefinitions(conjecture),
+    };
 }
 export class DiscoveryEngine {
     constructor(readonly state: DiscoveryState, readonly policy: Policy, readonly prover: Prover, readonly signal?: AbortSignal) { }
@@ -300,26 +369,29 @@ export class DiscoveryEngine {
         const d = structuredClone(s.dataset);
         if (!s.ablations.dynamicData)
             d.patches = d.patches.map(p => ({ ...p, weights: d.rows.map(() => 1) }));
-        const results = await settleAll(d.patches.map(p => this.policy.features({ description: d.description, features: d.features, patch: p.id, rows: visibleRows(d, p.weights), controls, feedback, history })));
+        const activeDefs = s.activeDefinitions ?? {};
+        if (Object.keys(activeDefs).length)
+            validateDefinitionEnv(activeDefs, d.features);
+        const results = await settleAll(d.patches.map(p => this.policy.features({ description: d.description, features: d.features, ...(Object.keys(activeDefs).length ? { activeDefinitions: activeDefs } : {}), patch: p.id, rows: visibleRows(d, p.weights), controls, feedback, history })));
         const atoms: Atom[] = [], definitions: Definition[] = [];
         for (const [i, result] of results.entries()) {
             if (result.atoms.length < 1 || result.atoms.length > controls.featureCount)
                 throw new Error("Feature spotter exceeded its feature budget");
             for (const [j, atom] of result.atoms.entries()) {
-                const expression = parseExpr(atom.expression, d.features);
+                const expression = parseExpr(atom.expression, d.features, activeDefs);
                 if (expression.kind !== "eq")
                     throw new Error("Atomic feature must be an arithmetic equality; logical composition belongs to the scaffolder");
-                atoms.push({ id: `p${i}-a${j}`, expression, description: atom.description, patch: d.patches[i]!.id, accuracy: weightedAccuracy(expression, visibleRows(d, d.patches[i]!.weights)) });
+                atoms.push({ id: `p${i}-a${j}`, expression, description: atom.description, patch: d.patches[i]!.id, accuracy: weightedAccuracy(expression, visibleRows(d, d.patches[i]!.weights), activeDefs) });
             }
             if (result.definitions.length > 8)
                 throw new Error("Too many proposed definitions");
             for (const def of result.definitions)
-                definitions.push({ ...def, expression: parseExpr(def.expression, d.features), round: s.rounds.length });
+                definitions.push({ ...def, expression: parseExpr(def.expression, d.features, activeDefs), round: s.rounds.length });
         }
-        const scaffold = await this.policy.scaffold({ features: d.features, atoms, rows: visibleRows(d, unionWeights(d)), controls, feedback, history });
-        const conjecture = parseExpr(expandScaffold(scaffold.expression, atoms), d.features), evidence = assess(conjecture, d);
-        const proof = await this.prover.prove(conjecture, d.premises, this.signal);
-        checkedFeedback(conjecture, d.premises, proof);
+        const scaffold = await this.policy.scaffold({ features: d.features, ...(Object.keys(activeDefs).length ? { activeDefinitions: activeDefs } : {}), atoms, rows: visibleRows(d, unionWeights(d)), controls, feedback, history });
+        const conjecture = parseExpr(expandScaffold(scaffold.expression, atoms), d.features, activeDefs), evidence = assess(conjecture, d, activeDefs);
+        const proof = await this.prover.prove(conjecture, d.premises, this.signal, activeDefs);
+        checkedFeedback(conjecture, d.premises, proof, activeDefs);
         if (proof.rho === 1 && evidence.counterexamples.length)
             throw new Error("Prover and exact data evaluation disagree; investigate before continuing");
         const maxChanges = Math.max(1, Math.ceil(d.rows.length * d.patches.length / 4));
@@ -328,9 +400,11 @@ export class DiscoveryEngine {
         if (this.signal?.aborted)
             throw new Error("Research cancelled");
         const terminal = proof.rho === 1 && evidence.nondegenerate;
-        const complexity = evidence.nondegenerate ? Math.min(size(conjecture), 31) / 3100 : 0;
-        s.rounds.push({ index: s.rounds.length, premises: structuredClone(d.premises), weightsBefore: d.patches, weightsAfter: patches, controls, atoms, conjecture, rationale: scaffold.reason, evidence, proof,
-            reward: { conjecturer: (terminal ? 1 : 0) + complexity, skeptic: terminal ? -1 : skeptical.updates.length / 1000 }, skepticReason: skeptical.reason });
+        const diagnostics = computeDiagnostics(conjecture, evidence, proof, activeDefs);
+        const compressionBonus = terminal ? Math.min(diagnostics.compressionRatio, 10) / 100 : 0;
+        const mechanism = scaffold.mechanism ? MechanismSchema.parse(scaffold.mechanism) : undefined;
+        s.rounds.push({ index: s.rounds.length, premises: structuredClone(d.premises), weightsBefore: d.patches, weightsAfter: patches, controls, atoms, conjecture, rationale: scaffold.reason, ...(mechanism ? { mechanism } : {}), diagnostics, evidence, proof,
+            reward: { conjecturer: (terminal ? 1 : 0) + compressionBonus, skeptic: terminal ? -1 : skeptical.updates.length / 1000 }, skepticReason: skeptical.reason });
         s.dataset.patches = patches;
         s.controls = controls;
         s.definitions.push(...definitions);
