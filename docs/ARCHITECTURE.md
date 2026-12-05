@@ -27,14 +27,19 @@ Discovery uses the broker directly for controller/feature/scaffold/skeptic calls
 | `graph.ts` | Validated proof DAG, eligible frontier, transitive repair invalidation |
 | `inference.ts` | Worker interface, budget reservations, cancellable semaphore, deadlines, parsing, audit records, seeded sampling |
 | `tree.ts` | Diverse generation, independent review, constructive overlapping aggregation, objection dispositions and lineage |
-| `proof.ts`, `prompts.ts` | Research transitions and mathematical role instructions |
-| `expressions.ts` | Bounded typed integer/Boolean AST, exact evaluation, canonicalization and tautology checks |
-| `certificate.ts` | Certificate production by Gaussian elimination; separate identity-based verification |
-| `discovery.ts`, `policies.ts` | Mathematical environment, policy interfaces, model and bounded symbolic policies |
-| `lean.ts` | Deterministic Lean translation and bounded external execution |
-| `store.ts`, `workbench.ts` | Content-addressed objects, strict restoration, composite workbench state |
+| `proof.ts`, `prompts.ts` | Research transitions, optional motivation capture and mathematical role instructions |
+| `theory.ts` | Persistent hash-addressed Theory Registry, active working set curation, reuse telemetry, multi-hop graph retrieval (`GraphRetriever`) |
+| `coauthor.ts` | Human co-editing (`--file` with `baseArtifactHash` lock), section pinning/steering and non-destructive objection dispositions |
+| `audit.ts` | Deterministic semantic Review Cones (`DeclarationGraphProvider`), hash-bound alignment, living blueprints and Human-AI Collaboration Cards |
+| `abstract.ts` | Post-proof vertical digestion (`generalize`/`refactor`) and cross-problem anti-unification (`unify`) with anti-fluff validation |
+| `expressions.ts` | Bounded typed integer/Boolean AST with acyclic `def` expansion, exact evaluation, canonicalization and tautology checks |
+| `certificate.ts` | Certificate production by Gaussian elimination (including `def` expansion); separate identity-based verification and complexity count |
+| `discovery.ts`, `policies.ts` | Mathematical environment, MECA mechanisms, multi-signal compression diagnostics, policy interfaces and deduplicated symbolic search |
+| `concepts.ts` | Declarative linear concept-spec detection (`detectConcepts`) and Euler/Betti metrics |
+| `lean.ts` | Deterministic Lean translation (with topologically ordered `let` bindings for promoted definitions) and bounded external execution |
+| `store.ts`, `workbench.ts` | Content-addressed objects, strict v2 restoration with lossless v1→v2 migration, composite workbench state |
 | `adapter.ts`, `extension.ts` | Published Pi API adapter, tools/commands, lifecycle and human controls |
-| `export.ts` | Human-readable drafts and portable complete JSON dossiers |
+| `export.ts` | Human-readable drafts, living blueprints, review cones, Collaboration Cards and portable complete JSON dossiers |
 
 ## Proof transitions
 
@@ -73,6 +78,8 @@ All user-facing mutations are serialized. The busy marker is installed before as
 - Implement `Policy` to experiment with a trained controller, another symbolic regressor, or alternative skepticism. Keep visible-data boundaries explicit.
 - Implement `Prover.prove` for another restricted formal environment. Extend feedback validation and evidence schemas together; do not map textual confidence to `rho=1`.
 - Expand the AST only with matching type checks, exact evaluator semantics, certificate/Lean translation, nondegeneracy checks and tests. Adding a syntax token alone is insufficient.
+- Implement `GraphRetriever` (`src/theory.ts`) to plug external Mathlib/arXiv retrieval tools into cross-problem unification while keeping the deterministic local multi-hop baseline.
+- Implement `DeclarationGraphProvider` (`src/audit.ts`) to feed external Lean declaration dependency graphs into deterministic semantic Review Cones and alignment tracking.
 - Add experimental ablation modes with recorded interventions and identical task/seed budgets. Do not infer statistical significance from one fixture.
 
-The exported functions are source-level TypeScript interfaces, not a stable public semver API. Checkpoint version 1 has no automatic migration layer. Any future schema change needs a deliberate migration or an explicit incompatible-version error.
+The exported functions are source-level TypeScript interfaces, not a stable public semver API. Workbench checkpoints use `pi-math/workbench-v2` with a pure, lossless in-memory upgrader (`migrateWorkbenchV1toV2`) for historical `pi-math/workbench-v1` objects; unknown versions fail closed.

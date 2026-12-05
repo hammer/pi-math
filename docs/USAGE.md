@@ -25,13 +25,18 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | `/math reexplore <reason>` | Archive the current attempt and search again with its feedback. |
 | `/math amend <new target>` | Archive and invalidate the old argument; start exploration on a new target. Existing explicit assumptions are retained; use a new project if those should change. |
 | `/math retry <reason>` | Reset exhausted local attempt counters on a blocked plan; preserve accepted sections. |
+| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and `baseArtifactHash` locking on file imports. |
+| `/math object <list\|add\|respond\|override> ...` | Inspect objections, add a sourced human objection, submit a rebuttal for critic review, or record a non-destructive visible human override. |
+| `/math audit [cone [id]\|align <id> <reason>\|dispute <id> <reason>]` | Compute the deterministic semantic Review Cone (suppressing internal proof-body bulk) and record hash-bound `human-aligned` / `disputed` status. |
 | `/math dataset <JSON path>` | Replace the discovery environment, retaining its previous run. |
-| `/math discover` / `/math discover run` | Execute one discovery round or a bounded episode. |
-| `/math use-conjecture` | Start a proof project from the last conjecture and the current explicit dataset premises, whether or not it was proved. |
+| `/math discover [run\|promote-def <name> <reason>]` | Execute one discovery round, a bounded episode, or promote a proposed definition into the typed AST vocabulary. |
+| `/math use-conjecture` | Start a proof project from the last conjecture, carrying active definitions and any MECA mechanism hypothesis into initial knowledge. |
 | `/math premise <reason>` | Promote the last machine-checked conjecture to background knowledge. |
+| `/math theory [list\|show\|add\|promote\|pin\|unpin\|deprecate]` | Manage the cross-project hash-addressed Theory Registry and bounded active working set (definitions/abstractions require concrete witnesses and non-examples before promotion). |
+| `/math abstract <generalize\|refactor\|unify <ref1> <ref2> ...>` | Run lean post-proof vertical digestion (`generalize`, `refactor`) or cross-problem anti-unification (`unify`) into strictly unverified candidate theory entries. |
 | `/math config [JSON path]` | Display settings, or replace them from a validated JSON file. |
 | `/math profile compact` / `paper` | Set tree widths to `[4,2,1]` / `[16,8,5,1]`, sample size to 3 / 5. Other limits are retained. |
-| `/math export` | Create a fresh export directory containing `research.md`, `research.json`, `proof.tex`. |
+| `/math export [--blueprint] [--card]` | Create a fresh export directory containing `research.md`, `research.json`, `proof.tex`, `review-cone.md`, `blueprint.md`, and `collaboration-card.md`/`.json`. |
 | `/math cancel` | Abort work and retain completed checkpoints. |
 
 Paths are relative to the current Pi project, may have a leading `@`, and must resolve inside that project. Input JSON is limited to 2 MB. Use quotation marks around paths containing spaces. The LaTeX export wraps the model's raw mathematical body; it is a draft to inspect and edit, not an automatically compiled or verified document.
