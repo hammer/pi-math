@@ -19,7 +19,7 @@ import { emptyWorkbench, parseWorkbench, restoreWorkbench, SettingsSchema, WORKB
 import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry, formatTheoryList, loadActiveTheory, loadAllTheory, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, recordTheoryReuse, syncDiscoveryDefinitions, TheoryEntrySchema, unpinTheoryEntry } from "./theory.ts";
 import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, parseLockedEditFile, readProjectText, steerSection, togglePinSection } from "./coauthor.ts";
 import { alignNode, extractReviewCone, formatReviewCone } from "./audit.ts";
-import { formatGeneralizationSummary, formatRefactorSummary, generalizeProof, recordGeneralizationInWorkbench, recordRefactorInWorkbench, refactorProof } from "./abstract.ts";
+import { formatGeneralizationSummary, formatRefactorSummary, formatUnificationSummary, generalizeProof, recordGeneralizationInWorkbench, recordRefactorInWorkbench, recordUnificationInWorkbench, refactorProof, resolveUnificationTargets, unifyArtifacts } from "./abstract.ts";
 import { summary, exportWorkbench } from "./export.ts";
 import { presetMenu } from "./presets.ts";
 import { setupPreset, setupMessage, doctor, doctorMessage, probe, PROBE_NOTICE } from "./onboarding.ts";
@@ -39,7 +39,7 @@ const HELP = `/math setup [preset] [--apply] — choose hosted or local models; 
 /math use-conjecture — start a proof project from the last conjecture
 /math premise <reason> — promote the last machine-checked conjecture to a premise
 /math theory [list|show|add|promote|pin|unpin|deprecate] — manage persistent theory & active working set
-/math abstract <generalize|refactor> — post-proof digestion into unverified theory candidates
+/math abstract <generalize|refactor|unify <ref1> <ref2> ...> — vertical digestion & cross-problem anti-unification
 /math config [JSON path] — inspect or load settings
 /math profile compact | paper — select aggregation size
 /math export [--blueprint] [--card] — export dossier, living blueprint and Collaboration Card
@@ -567,31 +567,40 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             throw new Error("Use /math theory [list|show|add|promote|pin|unpin|deprecate]");
                         }
                         case "abstract": {
-                            const [sub] = pieces;
-                            if (!w.proof)
+                            const [sub, ...restRefs] = pieces;
+                            if (sub !== "unify" && !w.proof)
                                 throw new Error("Start and develop a proof project first");
                             const calls = broker(ctx, signal);
                             const onArtifact = async (artifact: unknown) => { w.artifacts.push(await store!.put(artifact)); await save(ctx); };
                             try {
                                 if (sub === "generalize") {
-                                    const bundle = await generalizeProof(w.proof, calls, { onArtifact });
-                                    const res = await recordGeneralizationInWorkbench(store!, w, w.proof, bundle);
+                                    const bundle = await generalizeProof(w.proof!, calls, { onArtifact });
+                                    const res = await recordGeneralizationInWorkbench(store!, w, w.proof!, bundle);
                                     await save(ctx);
                                     show(formatGeneralizationSummary(bundle, res.createdIds));
                                     return;
                                 }
                                 if (sub === "refactor") {
-                                    const bundle = await refactorProof(w.proof, calls, { onArtifact });
-                                    const res = await recordRefactorInWorkbench(store!, w, w.proof, bundle);
+                                    const bundle = await refactorProof(w.proof!, calls, { onArtifact });
+                                    const res = await recordRefactorInWorkbench(store!, w, w.proof!, bundle);
                                     await save(ctx);
                                     show(formatRefactorSummary(bundle, res.createdIds));
+                                    return;
+                                }
+                                if (sub === "unify") {
+                                    const skeletons = await resolveUnificationTargets(store!, w, restRefs);
+                                    const theoryEntries = await loadAllTheory(store!, w);
+                                    const { bundle } = await unifyArtifacts(skeletons, calls, { theoryEntries, onArtifact });
+                                    const res = await recordUnificationInWorkbench(store!, w, skeletons, bundle);
+                                    await save(ctx);
+                                    show(formatUnificationSummary(bundle, res.createdIds));
                                     return;
                                 }
                             }
                             finally {
                                 ctx.ui.notify(`Abstraction work used ${calls.usage.calls} model calls; reported cost $${calls.usage.reportedCost.toFixed(4)}`, "info");
                             }
-                            throw new Error("Use /math abstract <generalize|refactor>");
+                            throw new Error("Use /math abstract <generalize|refactor|unify <ref1> <ref2> ...>");
                         }
                         case "config":
                             if (!rest) {
