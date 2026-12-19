@@ -13,6 +13,7 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | Command | Effect |
 | --- | --- |
 | `/math help` | Show grouped command reference. |
+| `/math example` | Search the bundled Euler data offline with the algebra checker. Write a separate export while keeping the current workbench and settings intact. |
 | `/math setup [preset\|current-model] [--apply]` | List or preview hosted/local presets or your active Pi model; apply writes a cautious provider merge (`models.json`), session inference settings, and project defaults (`.pi/math/settings.json`). |
 | `/math doctor [--json]` | Check declared model/auth/scope/endpoint/context/budgets offline; show the parent separately. |
 | `/math doctor --probe [--json]` | Send two bounded synthetic generation/review requests, at most 8,192 reserved output tokens; hosted calls may be billed. |
@@ -22,11 +23,11 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | `/math step` | Advance one phase or one eligible wave of sections. |
 | `/math run` | Advance until a human gate, completion, limit, or failure. |
 | `/math approve [reason]` | Approve the current route or plan. |
-| `/math accept <reason>` | Record final human acceptance, only after clean global model review and with zero `disputed` review-cone nodes. |
+| `/math accept <reason>` | Record final human acceptance after global review. Resolve all current major or fatal objections and reachable disputes first. |
 | `/math reexplore <reason>` | Archive the current attempt and search again, passing your reason to the next exploration worker as human guidance. |
 | `/math amend <new target>` | Archive (when work exists) and invalidate the old argument; start exploration on a new target. Existing explicit assumptions are retained; use a new project if those should change. |
 | `/math retry <reason>` | Reset exhausted local attempt counters on a blocked plan; preserve accepted sections. |
-| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [--force-rebase] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and scoped per-section/whole-proof `baseArtifactHash` locking on file imports. Steering a failed/blocked section automatically resets its retry counter and resumes `solve`. |
+| `/math edit <plan\|section <id>\|steer <id>> [--file @path] [--pin\|--unpin] [--force-rebase <reason>] [<text>]` | Human-only co-authoring, pinning, or steering with minimal transitive invalidation (`reviseGraph`) and scoped per-section/whole-proof `baseArtifactHash` locking on file imports. Steering a failed/blocked section automatically resets its retry counter and resumes `solve`. |
 | `/math object <list\|add\|respond\|override> ...` | Inspect objections, add a sourced human objection (positional or `--section <id> --severity <...> --scope <...>` flags), submit a rebuttal, or record a non-destructive visible override (supports unique ID prefixes). |
 | `/math audit [cone [id]\|align <id> <reason>\|dispute <id> <reason>]` | Compute the deterministic semantic Review Cone (suppressing internal proof-body bulk) and record hash-bound `human-aligned` / `disputed` status (supports unique ID prefixes; disputed nodes block `/math accept` until resolved and re-aligned). |
 | `/math dataset <JSON path>` | Replace the discovery environment, retaining its previous run. |
@@ -40,10 +41,18 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | `/math restore <hash>` | Restore a validated checkpoint from `.pi/math/objects/` by unique hash prefix into the current Pi session branch. |
 | `/math config [JSON path [--replace]]` | Display settings (read-only), or load settings from a validated JSON file and persist as project defaults. If `inference` is omitted from the file, existing inference settings (`localOnly`, model overrides, widths) are preserved unless `--replace` is passed. |
 | `/math profile single` / `compact` / `paper` | Set tree widths to `[1]` / `[4,2,1]` / `[16,8,5,1]` (2, 14, or 60 calls/stage with 1 reviewer) and persist as project defaults. |
-| `/math export [--blueprint] [--card]` | Create a fresh export directory containing `research.md`, `research.json`, `proof.tex`, `review-cone.md`, `blueprint.md`, and `collaboration-card.md`/`.json`. |
+| `/math export [--blueprint] [--card]` | Create a fresh export directory containing `research.md`, `research.json`, `proof.tex`, `review-cone.md`, `blueprint.md`, `collaboration-card.md`/`.json` and an individual `certificate-round-N.json` for each algebraically certified discovery round. |
 | `/math cancel` | Abort work and retain completed checkpoints. |
 
 Paths are relative to the current Pi project, may have a leading `@`, and must resolve inside that project. Input JSON is limited to 2 MB. Use quotation marks around paths containing spaces. Read-only commands (`/math status`, `/math show`, `/math config`, offline `/math doctor`, `/math setup` previews, `/math theory list|show`, `/math object list`, `/math audit cone`, `/math runs`, `/math sessions`) can run even while `/math run` is executing. The LaTeX export wraps the model's raw mathematical body; it is a draft to inspect and edit, not an automatically compiled or verified document.
+
+### Edit a proof and resolve objections
+
+`/math edit section base For n=1, the sum is 1=1^2.` replaces the entire section body. Use `/math edit section base --file @"my notes.md"` for multiline text. By default the section is pinned and dependent sections reopen. Edits and steering at `awaiting-plan` keep the gate open. Approve explicitly after inspection, even if you wrote all the sections yourself.
+
+Keep both headers in a section template. The base hash detects changes since export. The target hash checks the theorem and assumptions even on a forced rebase. Older files without a target header lack that check, so export a fresh blueprint when possible. If you have compared a stale file with the current proof, supply a reason as in `/math edit section base --file @base.md --force-rebase Compared the indexing with the revised plan`. The decision log records that reason.
+
+Use `/math object list` to inspect objections. A response records an argument. A serious objection remains blocking until reviewers explicitly resolve it or you use `/math object override <id> <reason>`. A dispute on a reachable proof body is visible even when the review cone would normally hide that body. After reviewing the concern, record `/math audit align <id> <reason>`. A changed body makes its prior alignment stale.
 
 ### JSON templates for `/math edit plan` and `/math theory add`
 
@@ -53,6 +62,7 @@ Run `/math show plan --json` (or copy the `Plan Co-Editing JSON Template` block 
 {
   "baseArtifactHash": "<64-char sha256 from /math show plan --json>",
   "problem": "<exact target statement>",
+  "assumptions": [],
   "plan": {
     "title": "Proof title",
     "abstract": "Short summary",
@@ -65,7 +75,7 @@ Run `/math show plan --json` (or copy the `Plan Co-Editing JSON Template` block 
 }
 ```
 
-For `/math theory add @entry.json`, imported entries always start with `status: "candidate"` and require `id`, `kind` (`definition`, `abstraction`, `interface`, `lemma`, `analogy`, `obstruction`, `failure`, `reference`), `title`, `statement`, `hypotheses`, and `sources` (definitions/abstractions/interfaces also require at least one concrete `witnesses` item and one `nonExamples` item before `/math theory promote`):
+Use a new ID for `/math theory add @entry.json`. Existing entries cannot be replaced by import. Imported entries start with candidate status, proposed evidence and empty reuse history. The extension rejects stronger evidence labels. Required fields include `id`, `kind` (`definition`, `abstraction`, `interface`, `lemma`, `analogy`, `obstruction`, `failure`, `reference`), `title`, `statement`, `hypotheses`, and `sources` (definitions/abstractions/interfaces also require at least one concrete `witnesses` item and one `nonExamples` item before `/math theory promote`):
 
 ```json
 {
@@ -95,7 +105,9 @@ Tool text is capped at 12,000 characters and points to the full checkpoint. The 
 
 For models, start with [the supplied preset examples](../examples/providers) and [generation reference](MODELS.md#generation-settings). `/math setup` replaces only inference settings; it preserves discovery/Lean settings, and local presets enforce loopback worker endpoints with no redirect fallback. Select the parent separately in `/model`.
 
-Settings files replace the previous settings; unspecified keys receive defaults. Start with [symbolic-config.json](../examples/symbolic-config.json), or this model-backed configuration:
+Use `/math discover policy symbolic` to change only discovery policy. Loading [symbolic-config.json](../examples/symbolic-config.json) preserves inference because the file omits it. Other omitted settings, including Lean, reset to defaults. A file with an `inference` block replaces the worker settings. `--replace` resets omitted inference settings too.
+
+The following file configures model-backed discovery and a compact tree.
 
 ```json
 {
@@ -126,7 +138,9 @@ Each dispatched call reserves its resolved maximum output tokens even if it fail
 
 These are call/output limits, not a dollar cap. Input tokens, provider thinking-token conventions and cancellation billing depend on the provider. Reported usage/cost is recorded when supplied; interrupted calls may not report a charge. A run can stop midway through a stage. Completed artifacts remain auditable; an incomplete aggregation is recomputed on retry. Completed proof sections survive unrelated failures.
 
-For widths `w` and `r` reviewers, a stage costs `sum(w) * (1+r)` calls, before special curation calls. The compact default costs 14 and the paper profile 60 with one reviewer. The first paper's exploration setting `[32,16,8,5,1]` costs 124. The profile changes sizes only; set higher call/output budgets explicitly when needed. Widths end in one root; the sample size is clipped to the previous level's width. Each group samples independently without replacement internally, so groups may overlap. The same seed controls sampling, not provider randomness or asynchronous scheduling.
+`/math doctor` checks the minimum cost of each proof tree against both invocation limits, using the generation, synthesis and critic output caps. An impossible tree stops before dispatch. For example, `paper` with the local Ollama preset needs 60 calls and 245,760 reserved output tokens per tree, exceeding the preset’s 32 calls and 131,072 tokens. Try `/math profile single`. A tree that fits can still use up the remaining budget in a run with parallel sections or retries.
+
+For widths `w` and `r` reviewers, a stage costs `sum(w) * (1+r)` calls, before special curation calls. The compact default costs 14 and the paper profile 60 with one reviewer. The first paper's exploration setting `[32,16,8,5,1]` costs 124. Changing profiles leaves spending limits intact. The `single` profile also selects one reviewer. Widths end in one root; the sample size is clipped to the previous level's width. Each group samples independently without replacement internally, so groups may overlap. The same seed controls sampling, not provider randomness or asynchronous scheduling.
 
 Model overrides use `{ "provider": "...", "id": "..." }` values in `inference.models`. Resolution order is full role (for example `section/critic`), role suffix (`critic`), stage (`section`), `default`, then Pi's selected model. Use IDs shown by your installed Pi registry. All chosen models must lie within the session's scoped models when a scope is configured.
 

@@ -29,5 +29,18 @@ await mkdir(out, { recursive: true });
 await writeFile(join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");
 await writeFile(join(out, "certificate.json"), JSON.stringify({ features: data.features, expression: eulerIdentity, premises: data.premises, certificate: proof.certificate }, null, 2) + "\n");
 await writeFile(join(out, "Claim.lean"), leanSource(eulerIdentity, data.premises));
-console.log(JSON.stringify(report, null, 2));
-console.log(`Wrote reproducible evidence to ${out}. Claim.lean is generated source, not a recorded Lean execution.`);
+console.log([
+    "Checking two supplied statements offline",
+    "",
+    `1. ${naive.statement} fits the ${visible.length} initially visible rows.`,
+    `   Checking all ${naive.evidence.tested} rows reveals counterexamples on ${naive.evidence.counterexamples.join(" and ")}.`,
+    "",
+    `2. Assume ${report.corrected.premises.join(" and ")}.`,
+    `   The algebra checker certified ${report.corrected.statement}.`,
+    "   Substitute for E and F on the left to check the identity by hand.",
+    "",
+    `Full report in ${join(out, "report.json")}`,
+    "Claim.lean contains generated source. This demo did not run Lean.",
+    "Verify the certificate independently with",
+    `npm run verify:certificate -- ${JSON.stringify(join(out, "certificate.json"))}`,
+].join("\n"));

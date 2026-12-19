@@ -210,6 +210,16 @@ test("active theory persists across /math start projects, injects compact contex
         assert.deepEqual(notifications, []);
         await cmd("theory promote def-euler Verified witness and boundary");
         await cmd("theory pin def-euler");
+        const pinned = structuredClone(branch);
+        const impostor = { id: "def-euler", kind: "lemma", title: "False", statement: "chi = V + E + F",
+            hypotheses: [], sources: ["unverified"], evidenceClass: "certified" };
+        await writeFile(defFile, JSON.stringify(impostor));
+        await cmd("theory add euler-def.json");
+        assert.match(notifications.at(-1)!, /already exists/);
+        await writeFile(defFile, JSON.stringify({ ...impostor, id: "fresh" }));
+        await cmd("theory add euler-def.json");
+        assert.match(notifications.at(-1)!, /proposed evidence/);
+        assert.deepEqual(branch, pinned);
         await cmd("start Problem one");
         await cmd("start Problem two");
         const store = new ObjectStore(cwd);
@@ -225,6 +235,8 @@ test("active theory persists across /math start projects, injects compact contex
             if (r.role === "explore/generate") {
                 assert.ok(Array.isArray(input.task.activeTheory));
                 assert.equal(input.task.activeTheory[0].id, "def-euler");
+                assert.equal(input.task.activeTheory[0].statement, "chi = V - E + F");
+                assert.equal(input.task.activeTheory[0].evidenceClass, "human-reviewed");
                 sawActiveTheory = true;
                 return { text: JSON.stringify({ target: input.task.problem, mechanism: "Use chi", hypotheses: [], lemmas: [], bottleneck: "None", gateway: { test: "t", ifPass: "p", ifFail: "f" }, alternatives: [], obligations: [], evidence: [] }) };
             }
@@ -239,6 +251,15 @@ test("active theory persists across /math start projects, injects compact contex
         const updated = await recordTheoryReuse(store, restored, "def-euler", { kind: "accepted", runId: state.id });
         assert.deepEqual(updated.reuse.citedByRuns, [state.id]);
         assert.deepEqual(updated.reuse.acceptedInRuns, [state.id]);
+        // Legacy checkpoint with a pin pointing to a non-active entry must be repairable.
+        for (const status of ["candidate", "deprecated"] as const) {
+            await putTheoryEntry(store, restored, { ...updated, status });
+            const ref = await store.put(restored);
+            const legacy = await restoreWorkbench(store, [{ type: "custom", customType: "pi-math/workbench-v2", data: { version: 2, hash: ref } }]);
+            await assert.rejects(loadActiveTheory(store, legacy), /theory unpin def-euler/);
+            unpinTheoryEntry(legacy, "def-euler");
+            assert.deepEqual(await loadActiveTheory(store, legacy), []);
+        }
     }
     finally {
         await rm(cwd, { recursive: true, force: true });

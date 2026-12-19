@@ -2,8 +2,8 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ObjectStore } from "./store.ts";
 import type { Workbench } from "./workbench.ts";
-import { draft } from "./proof.ts";
-import { formatExpr } from "./expressions.ts";
+import { draft, routeObligations } from "./proof.ts";
+import { formatExpr, referencedDefinitions, type DefinitionEnv, type Expr } from "./expressions.ts";
 import { loadAllTheory, type TheoryEntry } from "./theory.ts";
 import { resolveIdPrefix, sectionAuthor, type Objection } from "./schema.ts";
 import { collectAllObjections, currentProofHash } from "./coauthor.ts";
@@ -26,6 +26,28 @@ function formatCertTree(tree: CertificateTree): string {
         return `implies(${formatCertTree(tree.consequent)})`;
     return `and(${formatCertTree(tree.left)}, ${formatCertTree(tree.right)})`;
 }
+function roundPremises(premises: Expr[]): string {
+    return `Round premises: ${premises.map(formatExpr).join("; ") || "None"}`;
+}
+function roundDefinitions(expressions: Expr[], definitions: DefinitionEnv = {}) {
+    const used = new Map<string, Expr>();
+    const visit = (expr: Expr) => {
+        for (const name of referencedDefinitions(expr)) {
+            if (used.has(name)) continue;
+            const definition = definitions[name];
+            if (!definition) throw new Error(`Missing definition ${name}`);
+            used.set(name, definition);
+            visit(definition);
+        }
+    };
+    expressions.forEach(visit);
+    return used.size ? { definitions: Object.fromEntries(used) } : {};
+}
+function obligationLines(p: NonNullable<Workbench["proof"]>): string[] {
+    const obligations = routeObligations(p);
+    return obligations.length ? obligations.map(o =>
+        `- [${o.severity}] ${o.id}: ${o.statement} (source: ${o.source}, path: ${o.path})`) : ["- None"];
+}
 export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []): string {
     const p = w.proof, d = w.discovery;
     const parts = ["Pi Math — research status"];
@@ -43,12 +65,12 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
                     parts.push(`Key idea: ${st.motivation.keyIdea}`);
                 parts.push(`Bottleneck: ${st.bottleneck}`);
                 parts.push(`Gateway test: ${st.gateway.test} (if pass: ${st.gateway.ifPass}; if fail: ${st.gateway.ifFail})`);
-                if (st.obligations.length)
-                    parts.push("Obligations:", ...st.obligations.map(o => `- [${o.severity}] ${o.id}: ${o.statement} (${o.path})`));
                 if (st.alternatives.length)
                     parts.push(`Alternatives: ${st.alternatives.join(" | ")}`);
             }
         }
+        if (p.strategy && (p.strategy.value.obligations.length || p.gate?.value.obligations.length))
+            parts.push("Obligations:", ...obligationLines(p));
         if (p.gate)
             parts.push(`Readiness: ${p.gate.value.reason}`);
         if (p.phase === "awaiting-route")
@@ -69,11 +91,13 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
             if (p.phase === "awaiting-plan")
                 parts.push("Next: inspect with /math show plan (or /math show plan --json), edit with /math edit plan --file @plan.json, or continue with /math approve [reason].");
         }
+        if (p.phase === "awaiting-acceptance")
+            parts.push("Next: read /math show draft, /math object list and /math audit cone. Resolve serious objections and disputes before /math accept <reason>.");
         if (p.phase === "blocked")
             parts.push("Next: inspect failed section with /math show section <id>, steer with /math edit steer <id> <guidance> (auto-unblocks), edit directly with /math edit section <id>, or reset retries with /math retry <reason>.");
         const allObjections = collectAllObjections(p);
         if (allObjections.length)
-            parts.push("Open objections:", ...allObjections.map(({ location, objection }) => formatObjectionLine(objection, location)));
+            parts.push("Objections and dispositions:", ...allObjections.map(({ location, objection }) => formatObjectionLine(objection, location)));
         if (p.verification)
             parts.push(`Global model review: ${p.verification.value.verdict} — ${p.verification.value.summary}`);
         parts.push(p.phase === "accepted" ? "Human acceptance recorded. This does not imply a formal proof certificate." : "No final human acceptance is recorded for the current argument.");
@@ -83,8 +107,12 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
     if (d) {
         parts.push(`Discovery: ${d.status}; ${d.rounds.length}/${d.maxRounds} rounds; ${d.dataset.rows.length} rows`);
         const last = d.rounds.at(-1);
-        if (last)
-            parts.push(`Conjecture: ${formatExpr(last.conjecture)}`, `Evidence: ${last.proof.outcome}; ${last.evidence.counterexamples.length} counterexamples; ${last.evidence.nondegenerate ? "nondegenerate" : "blocked by " + last.evidence.reasons.join(", ")}`);
+        if (last) {
+            parts.push(`Conjecture: ${formatExpr(last.conjecture)}`, roundPremises(last.premises),
+                `Evidence: ${last.proof.outcome}; ${last.evidence.counterexamples.length} counterexamples; ${last.evidence.nondegenerate ? "nondegenerate" : "blocked by " + last.evidence.reasons.join(", ")}`);
+            if (last.evidence.counterexamples.length)
+                parts.push(`Counterexamples (first 5): ${last.evidence.counterexamples.slice(0, 5).join(", ")}`);
+        }
     }
     const theoryCount = Object.keys(w.theory).length;
     if (theoryCount)
@@ -107,7 +135,9 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
     }
     if (w.pastRuns.length)
         parts.push(`Past runs: ${w.pastRuns.length} (use /math runs to list hashes for /math abstract unify)`);
-    parts.push(`Audit: ${w.audit.length} model calls; ${w.artifacts.length} inference artifacts; ${w.evidence.length} executed checks.`);
+    parts.push(`Session audit: ${w.audit.length} model calls; ${w.artifacts.length} inference artifacts; ${w.evidence.length} direct math_check calls.`);
+    if (d)
+        parts.push(`Current discovery: ${d.rounds.length} prover checks (${d.rounds.filter(r => r.proof.outcome === "certified").length} algebraic certificates).`);
     return parts.join("\n");
 }
 export function formatShow(w: Workbench, sub?: string, arg?: string): string {
@@ -139,7 +169,7 @@ export function formatShow(w: Workbench, sub?: string, arg?: string): string {
             `Lemmas: ${st.lemmas.join("; ") || "None"}`,
             `Alternatives: ${st.alternatives.join(" | ") || "None"}`,
             `Obligations:`,
-            ...(st.obligations.length ? st.obligations.map(o => `- [${o.severity}] ${o.id}: ${o.statement} (path: ${o.path})`) : ["- None"]),
+            ...obligationLines(p),
         );
         if (p.gate)
             lines.push(`Gate verdict: ${p.gate.value.decision} (stable=${p.gate.value.stableArchitecture}) — ${p.gate.value.reason}`);
@@ -152,7 +182,7 @@ export function formatShow(w: Workbench, sub?: string, arg?: string): string {
         if (!p.plan)
             throw new Error("No proof plan exists yet. Approve a route and run /math run first.");
         if (arg === "--json")
-            return JSON.stringify({ baseArtifactHash: currentProofHash(p), problem: p.problem, plan: p.plan }, null, 2);
+            return JSON.stringify({ baseArtifactHash: currentProofHash(p), problem: p.problem, assumptions: p.assumptions, plan: p.plan }, null, 2);
         const lines = [
             `# Proof Plan: ${p.plan.title}`,
             `Abstract: ${p.plan.abstract}`,
@@ -248,9 +278,10 @@ export function markdown(w: Workbench, theoryEntries: readonly TheoryEntry[] = [
             const parts = [
                 `### Round ${r.index + 1}`,
                 formatExpr(r.conjecture),
+                roundPremises(r.premises),
                 r.rationale,
                 `Prover: ${r.proof.outcome} — ${r.proof.explanation}`,
-                ...(r.proof.certificate ? [`Certificate: ${formatCertTree(r.proof.certificate.tree)}`] : []),
+                ...(r.proof.certificate ? [`Certificate: ${formatCertTree(r.proof.certificate.tree)} ([verify this round](certificate-round-${r.index + 1}.json))`] : []),
                 `Nondegenerate: ${r.evidence.nondegenerate ? "yes" : `blocked by ${r.evidence.reasons.join(", ")}`}`,
                 `Exact data counterexamples: ${r.evidence.counterexamples.join(", ") || "None found"}`,
                 ...(r.mechanism ? [`Mechanism (${r.mechanism.kind}): ${r.mechanism.explanation} (falsification: ${r.mechanism.falsificationRegime})`] : []),
@@ -313,6 +344,18 @@ export async function exportWorkbench(store: ObjectStore, w: Workbench, write: (
         collaborationCard: card,
     };
     await write(join(dir, "research.json"), JSON.stringify(dossier, null, 2));
+    if (w.discovery) {
+        const { dataset, rounds, activeDefinitions } = w.discovery;
+        for (const round of rounds) {
+            if (round.proof.outcome !== "certified" || !round.proof.certificate) continue;
+            const record = {
+                features: dataset.features, expression: round.conjecture, premises: round.premises,
+                ...roundDefinitions([round.conjecture, ...round.premises], activeDefinitions),
+                certificate: round.proof.certificate,
+            };
+            await write(join(dir, `certificate-round-${round.index + 1}.json`), JSON.stringify(record, null, 2) + "\n");
+        }
+    }
     await write(join(dir, "research.md"), markdown(w, theoryEntries));
     await write(join(dir, "proof.tex"), latex(w));
     await write(join(dir, "review-cone.md"), formatReviewCone(cone) + "\n");

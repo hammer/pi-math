@@ -21,7 +21,22 @@ jobs:
       - run: npm run check
       - run: npm run demo
       - run: npm run verify:certificate -- test-output/demo/certificate.json
+      - run: npm run verify:certificate -- docs/evidence/certificate.json
       - run: npm run ablate
+      - run: npm run replicate:colosseum
+      - name: Compare the offline experiments with the committed evidence
+        run: |
+          diff -u docs/evidence/demo.json test-output/demo/report.json
+          diff -u docs/evidence/certificate.json test-output/demo/certificate.json
+          diff -u docs/evidence/ablations.md test-output/ablations/report.md
+          diff -u docs/evidence/ablations.json test-output/ablations/report.json
+          diff -u docs/evidence/replication-colosseum.md test-output/replication-colosseum/report.md
+          diff -u docs/evidence/replication-colosseum.json test-output/replication-colosseum/report.json
+      - name: Check the longer discovery experiment
+        if: matrix.node == '24' && github.event_name == 'workflow_dispatch'
+        run: |
+          npm run replicate:discovery
+          diff -u docs/evidence/replication-discovery.md test-output/replication-discovery/report.md
       - run: npm pack --dry-run
       - uses: actions/upload-artifact@v4
         with:

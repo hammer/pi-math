@@ -191,10 +191,12 @@ export const StateSchema = z.object({
     plan: PlanSchema.nullable(),
     sections: z.record(Id, ProgressSchema),
     verification: bundleSchema(VerificationSchema).nullable(),
+    pendingReviewObjections: z.array(ObjectionSchema).optional(),
     knowledge: z.array(KnowledgeSchema),
     archives: z.array(z.object({
         round: z.number().int(), problem: Text, draft: z.string(),
         strategy: bundleSchema(StrategySchema).nullable(),
+        gate: bundleSchema(GateSchema).nullable().optional(),
         verification: bundleSchema(VerificationSchema).nullable(),
     }).strict()),
     decisions: z.array(z.object({

@@ -1,7 +1,7 @@
 {
   "scope": "Exact educational computation; candidates and rank-nullity premises are supplied, not rediscovered.",
   "naive": {
-    "statement": "(((V − E) + F) = 2)",
+    "statement": "V − E + F = 2",
     "visibleAccuracy": 1,
     "evidence": {
       "tested": 6,
@@ -16,10 +16,10 @@
     }
   },
   "corrected": {
-    "statement": "(((V − E) + F) = (((V − r1) − (n1 − r2)) + n2))",
+    "statement": "V − E + F = V − r1 − (n1 − r2) + n2",
     "premises": [
-      "((r1 + n1) = E)",
-      "((r2 + n2) = F)"
+      "r1 + n1 = E",
+      "r2 + n2 = F"
     ],
     "evidence": {
       "tested": 6,

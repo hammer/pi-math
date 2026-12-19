@@ -1,10 +1,123 @@
 # Your first mathematical session
 
-**Start here even if you have never used an AI agent.** You need a little familiarity with a terminal (a window where you type commands); you do not need to understand model internals.
+Try the first two exercises with no model, API key or Lean installation. You will see what the software can check for itself. The last exercise uses model workers to write a draft you can check by hand.
 
-Three pieces work together: **the model** proposes mathematical text; **Pi** is the application you talk to; **pi-math** divides a problem into manageable questions, requests criticism, and pauses for your decisions. An “agent” is software using a model to take steps in a task. Agreement between AI reviewers is useful feedback, not a proof certificate.
+## Check a supplied identity
 
-## 1. Choose where the model runs
+Install [Node.js](https://nodejs.org/en/download) 22.19 or later and Git. In a terminal, clone the public repository and install the versions from the lockfile.
+
+```sh
+git clone https://github.com/hammer/pi-math.git
+cd pi-math
+npm ci --ignore-scripts
+npm run demo
+npm run verify:certificate -- test-output/demo/certificate.json
+```
+
+The demo first checks `V − E + F = 2`. Here V, E and F count vertices, edges and faces. The guess works on three visible rows. The full set of six includes a torus, which gives 0, and two disjoint spheres, which give 4. Look for `torus` and `two-spheres` in the output.
+
+The second statement uses two supplied equations, `r1 + n1 = E` and `r2 + n2 = F`. Substitute them on the left to see why `V − E + F = (V − r1) − (n1 − r2) + n2`. The verifier checks the recorded arithmetic independently of the program that found the coefficients. You still have to justify the [mathematical interpretation](DATA.md#euler-fixture).
+
+## Search for a statement in Pi
+
+Launch Pi from the checkout. This command uses the tested **0.85.1** even if an older global Pi is on your path.
+
+```sh
+npm exec -- pi -e ./src/extension.ts
+```
+
+For use outside a checkout, run the following in a project you trust. If you already have Pi 0.85.1 you can skip the global install. Confirm the project trust prompt, then launch Pi or use `/reload`.
+
+```sh
+npm install -g @earendil-works/pi-coding-agent@0.85.1
+pi --version
+pi install git:github.com/hammer/pi-math -l
+pi
+```
+
+Add `.pi/math/` to your own project’s `.gitignore`. That directory holds local research records, including model prompts and responses when workers are used. This repository already ignores it.
+
+Commands beginning with `/` go **inside Pi**. Run `/math help` and then `/math example`. This uses the bundled data and a separate offline algebra checker. Your current dataset, proof, saved settings and Lean configuration stay untouched.
+
+| Round | What the search found | Why it matters |
+| --- | --- | --- |
+| 1 | `n1 + n2 = F` | `torus` and `sphere-and-torus` refute this guess. The search generated a different first guess from the terminal demo. |
+| 2 | An implication ending in `E − r1 = n1` | The conclusion just rearranges a given equation. It earns a certificate but the search continues. |
+| 3 | `V − E + n1 = n2 ⇒ V − F + r2 = r1` | The implication uses the premises and its left side. [Check it by substitution](REPLICATION.md#six-row-smoke-test). |
+
+Open `research.md` at the printed path for the trajectory. To [verify round three](VERIFY.md#verify-an-exported-discovery-round), use its individual JSON file. A certificate covers one statement under the listed premises.
+
+To run the search on the current branch from a checkout, use the commands below. They replace the active dataset and use the configured prover. The default is the algebra checker.
+
+```text
+/math discover policy symbolic
+/math dataset examples/euler-data.json
+/math discover run
+/math export
+```
+
+`/math discover policy symbolic` changes just the search policy. Switch back with `/math discover policy model`. Loading a [settings file](USAGE.md#configuration-and-budgets) can also reset unrelated settings.
+
+## Review an induction proof
+
+You can read this example before choosing a provider. It shows one scripted run. Live models may propose another argument, split the plan differently or stop at a budget limit.
+
+If you already have an authenticated model selected in Pi, run `/math setup current-model --apply`. Otherwise [choose a model](#choose-a-model) below and return here. Run `/math profile single` and `/math doctor`. Check the worker destination carefully. Ordinary Pi messages use the separate parent model shown by `/model`.
+
+**Before the first run**, remember that workers receive the problem, relevant research context and drafts. Hosted providers can charge for calls. With `single`, a two-section proof and no retries took **14 calls** across three runs, including two calls that collected reusable observations. Each `/math run` or `/math step` starts a new budget. Human acceptance records a decision about a natural-language proof. It supplies no algebraic or Lean certificate.
+
+### Decide whether the route covers the target
+
+```text
+/math start Prove that for every integer n >= 1, the sum of the first n positive odd integers is n^2.
+/math run
+/math show route
+```
+
+After five calls the phase was `awaiting-route`. The strategy proposed induction. The gate added an obligation named `index` to explain the j-th odd term. Starting at 1 and adding 2 each time gives 1 + 2(j−1) = 2j−1. If the strategy fits, give your reason.
+
+```text
+/math approve The next odd term equals the difference between consecutive squares.
+/math run
+/math show plan
+```
+
+### Decide whether the plan covers every obligation
+
+After two more calls the phase was `awaiting-plan`. Section `base` covered `index` and the case n = 1. Section `step` depended on `base`. A missing obligation needs a plan edit. For this plan the dependencies work.
+
+```text
+/math approve The first section justifies the indexing used by the induction step.
+/math run
+/math show draft
+/math object list
+/math audit cone
+```
+
+### Read the entire draft before accepting
+
+After seven more calls the phase was `awaiting-acceptance`. Here is the mathematical text of the sample draft.
+
+> **Index and base case.** The positive odd integers start at 1 and increase by 2, so the j-th is 1 + 2(j−1) = 2j−1. Let S(n) be the sum of the first n of them. Then S(1) = 1 = 1².
+>
+> **Induction step.** Suppose k ≥ 1 is an integer and S(k) = k². By the indexing formula, S(k+1) = S(k) + 2(k+1) − 1 = k² + 2k + 1 = (k+1)². The base case and induction give S(n) = n² for all integers n ≥ 1.
+
+Try k = 1. The step adds 3 to 1, giving 4. For arbitrary k the next addend is 2k+1. Read the actual draft for both facts. The review cone highlights assumptions, definitions, important claims and current disputes. Resolve any serious objections or disputes before accepting. Use your own reason if you agree.
+
+```text
+/math accept I checked the indexing and the induction from n=1 for every positive integer.
+/math export
+```
+
+### Challenge or edit a step
+
+- If the step skips the indexing argument, try `/math object add major section step Justify the last addend`. Replace `step` with your own section ID. A serious section objection reopens the section and its dependents. A plain response records an argument and leaves the objection open. A reviewer can discharge it, or you can explicitly record `/math object override <id> <reason>` after checking the mathematics.
+- Use `/math edit section base --file @"my notes.md"` to supply a complete section from the project. Run `/math export --blueprint` first for a template bound to the version you reviewed. Edits at `awaiting-plan` still need `/math approve <reason>`. If all sections are complete, approval advances directly to verification.
+- If the route fails, use `/math reexplore <reason>`. For a blocked section, inspect `/math show section <id>` and use `/math edit steer <id> <guidance>`. Use `/math cancel` to stop active work. See [co-authoring, theory reuse and budgets](USAGE.md) for details.
+
+Pi 0.85.1 may leave a session transcript unwritten until the first ordinary assistant reply. Recover checkpoints with `/math sessions` and `/math restore <hash>`. Keep `.pi/math/` with the Pi session.
+
+## Choose a model
 
 | Your situation | Start with | What you need |
 | --- | --- | --- |
@@ -14,36 +127,9 @@ Three pieces work together: **the model** proposes mathematical text; **Pi** is 
 | You prefer a graphical model manager | Unsloth Qwen3.8 in LM Studio (`local-lmstudio`) | Follow the [LM Studio recipe](LOCAL-MODELS.md#lm-studio) |
 | You want Bonsai, a specific Unsloth quantization, or ds4 | [Advanced local guide](LOCAL-MODELS.md) | A compatible runtime and a measured memory budget |
 
-These are researched starting points, not measured pi-math quality rankings or guaranteed hardware fits. See the [dated recommendations](MODELS.md) and [validation record](ONBOARDING-VALIDATION.md). If you are unsure about memory, try the offline example below first, or choose hosted.
+These are starting points. See the [dated recommendations](MODELS.md) and [validation record](ONBOARDING-VALIDATION.md) for the limits of the testing. Setup saves project defaults in `.pi/math/settings.json`. Review the worker destination in `/math doctor` before returning to [the induction proof](#review-an-induction-proof).
 
-## 2. Install Pi and this extension
-
-Install [Node.js](https://nodejs.org/en/download) 22.19 or newer and Git. Open a terminal and check:
-
-```sh
-node --version
-npm --version
-git --version
-npm install -g @earendil-works/pi-coding-agent@0.85.1
-pi --version
-```
-
-We test Pi **0.85.1**—verify `pi --version` prints `0.85.1` (older global installations such as `0.70.x` can fail silently when loading the extension). This repository is private: your GitHub credentials must have access. Ask for repository access if cloning says “not found”. From a directory where you keep projects:
-
-```sh
-git clone https://github.com/hammer/pi-math.git
-cd pi-math
-npm ci --ignore-scripts
-pi -e ./src/extension.ts
-```
-
-You are now inside Pi. Commands beginning with `/` below go **inside Pi**, not in the terminal. Run `/math help`: you should see pi-math's commands grouped by workflow stage. Use `/math setup` to list the supplied model choices (including `current-model` if you already authenticated a model in Pi).
-
-For regular use outside the checkout, `pi install git:github.com/hammer/pi-math` (or `pi install <source> -l` for a project-local install) installs the extension; approve project trust in Pi when prompted (or pass `--approve` for non-interactive runs) and restart Pi or use `/reload`. Keep the checkout if you want the `examples/*.json` fixtures and evaluation commands, which are not copied into external project directories.
-
-> **Tip on Pi session persistence:** Pi `0.85.1` writes its session `.jsonl` file only after the first ordinary assistant reply. `pi-math` always backs up checkpoints to `.pi/math/sessions.json` and project defaults to `.pi/math/settings.json`; if you close a `/math`-only session and want to resume it later, run `/math sessions` and `/math restore <hash>`.
-
-## 3A. Connect a hosted model
+### Connect a hosted model
 
 Inside Pi:
 
@@ -66,7 +152,7 @@ In the model picker, select **DeepSeek V4.1 Flash under openrouter**. Setup choo
 
 Expect “Offline configuration checks passed.” Warnings that no inference or RAM test was performed are normal. Setup preserves other provider entries, makes a private backup before changing an existing provider file, and refuses conflicting settings. It replaces this session's inference settings, including any previous role overrides. See [recovery](#if-something-goes-wrong) if it reports a conflict.
 
-## 3B. Connect a local model with Ollama
+### Connect a local model with Ollama
 
 Install and open [Ollama](https://docs.ollama.com/quickstart). Keep it running. Open a **second terminal**, still in your checkout, and download the model:
 
@@ -105,7 +191,7 @@ For the smaller alternative, pull `gpt-oss:20b`, use `FROM gpt-oss:20b` in a sep
 
 Local-only mode restricts **pi-math workers** to the configured loopback server and refuses redirects. Ordinary Pi messages use your selected parent model. You must also trust the server to use the local weights you loaded; a localhost service can itself forward requests elsewhere. Do not use cloud-backed server aliases when you intend local inference.
 
-## 4. Optionally test the connection
+### Optionally test the connection
 
 `/math doctor` is offline. This additional command sends **two synthetic maths requests**, with at most 8,192 reserved output tokens in total:
 
@@ -115,64 +201,18 @@ Local-only mode restricts **pi-math workers** to the configured loopback server 
 
 Hosted requests may incur charges. It asks for a small calculation and criticism of a false statement. Expect a message that two checks passed. This checks communication, JSON responses, and elementary behavior. It does not certify advanced mathematics, test every worker role, or test the parent model's tool use. A failure remains visible; there is no hidden retry. If it fails, use the troubleshooting table before starting research.
 
-## 5. Work through a theorem you can check
-
-Start with the familiar identity 1 + 3 + ... + (2n−1) = n²:
-
-```text
-/math start Prove that for every integer n >= 1, the sum of the first n positive odd integers is n^2.
-/math run
-/math status
-/math export
-```
-
-Read the export path Pi prints. Open `research.md` there. You should eventually reach `awaiting-route`: the AI has proposed a strategy, perhaps induction, and its reviewers have listed objections. A limit or an error can stop earlier; consult status before continuing.
-
-Check that the proposed argument covers all integers n ≥ 1. For induction, check the base case n = 1 and the step k² + (2k+1) = (k+1)². If the proposed route is sound, type `/math approve` followed by **your reason**, then `/math run`. For example, if it really proposed induction and you checked it: `/math approve I checked the base case and induction step; this route covers the stated domain.`
-
-The next gate is `awaiting-plan`. Read how the proof was split into sections and how the sections depend on each other. Approve with your own reason only if that plan makes sense, then run again. You may need several runs; each starts a new call budget.
-
-After sections and global review succeed, the state becomes `awaiting-acceptance`. Read the entire argument, including objections and assumptions. Use `/math accept <your reason>` only if you accept the proof, then `/math export`. You have recorded **human acceptance**. The natural-language proof is still distinct from a machine-checked certificate.
-
-If you disagree with a proposed route, use `/math reexplore <why this route fails and what direction to try instead>` — your reason is passed directly to the next exploration worker. Use `/math amend <corrected question>` to change the target statement, or `/math cancel` to stop active work. If a section exhausts local retries (`phase: blocked`), inspect it with `/math show section <id>` and steer it with `/math edit steer <id> <guidance>` (which automatically resets its retry counter and unblocks `solve`), edit it directly via `/math edit section <id>`, or run `/math retry <reason>`. Never approve merely to make an error disappear.
-
-You can inspect routes, plans, individual sections, and drafts inline without exporting via `/math show [route|plan [--json]|section <id>|draft]`.
-
-### Next steps: co-authoring, review cones, and theory reuse
-
-Once you are comfortable with the basic proof loop, try the collaborative and abstraction commands:
-
-1. **Edit a plan or section:** Run `/math show plan --json` (or `/math export --blueprint`) to get a hash-locked plan JSON template for `/math edit plan --file @plan.json <reason>`, or copy a section's hash-locked block (`<!-- pi-math-base-hash: ... -->`) into a project-local `.md` file and apply with `/math edit section <id> --file @path.md` (which pins your section and invalidates only downstream dependents), or steer the model with `/math edit steer <id> <guidance>`.
-2. **Audit semantic bottlenecks:** Run `/math audit cone` to focus only on definitions, assumptions, citations, and conclusion interfaces, then sign off with `/math audit align <node-prefix> <reason>` (or flag a semantic concern with `/math audit dispute <node-prefix> <reason>`, which blocks `/math accept` until resolved and re-aligned).
-3. **Digest & reuse abstractions:** After an accepted proof, run `/math abstract generalize` or `/math abstract refactor`, inspect candidates with `/math theory show <prefix>`, promote and pin useful lemmas with `/math theory promote <prefix> --pin <reason>` (upgrading `proposed` to `human-reviewed`), import custom lemmas via `/math theory add @entry.json` (see JSON templates in [docs/USAGE.md](USAGE.md)), and unify across archived proofs (listed via `/math runs`) using `/math abstract unify current <pastRunHash>`.
-4. **Export a Collaboration Card:** Run `/math export --card` to produce `collaboration-card.md` and `collaboration-card.json` separating human edits, model review, semantic alignment, and formal checks.
-
-The onboarding presets (and `/math profile single`) use one candidate and one critic per stage (two calls, plus special calls and other stages). Applied settings are saved to `.pi/math/settings.json` as project defaults so new sessions retain your chosen model, profile, and `localOnly` flag. Read [budgets](USAGE.md#configuration-and-budgets) before increasing breadth or reasoning time.
-
-## Try the discovery example without a model
-
-From a **git checkout of this repository** (the `examples/` directory is only in the repo checkout, not inside unrelated projects after `pi install`), the following Pi commands run the supplied symbolic search and exact checks. No model or API credit is needed:
-
-```text
-/math discover policy symbolic
-/math dataset examples/euler-data.json
-/math discover run
-/math export
-```
-
-(Alternatively, `/math config examples/symbolic-config.json` loads the symbolic discovery settings while preserving your existing inference/`localOnly` configuration unless you pass `--replace`.) Inspect the counterexamples and the certificate in the export. This is a deliberately small mathematical fixture; [verification instructions](VERIFY.md) explain the supplied premises and independent certificate checker. Switch back to model-backed discovery anytime with `/math discover policy model`.
-
 ## If something goes wrong
 
 | What you see | What to do |
 | --- | --- |
-| `/math` is unknown | Start from the checkout with `pi -e ./src/extension.ts`, or install then `/reload`. |
+| `/math` is unknown | Start from the checkout with `npm exec -- pi -e ./src/extension.ts`, or install then `/reload`. |
 | No model / no configured credential | Run `/math setup`, apply the correct preset, then `/login openrouter` for hosted. Local providers use a harmless placeholder credential, not a purchased key. |
 | Connection refused | Open your local model application. Verify the guide's port. If the port is already in use, do not start a second server on it. |
 | Model not found / server 404 | Compare `ollama list` or the server's `/v1/models` list with the recipe's alias. A file name and an API model ID are not necessarily the same. |
 | Setup reports a conflict | Read the indicated entry in Pi's `models.json`; keep a backup and merge deliberately using the [example files](../examples/providers). Do not replace the whole file with an example. |
 | Setup made a backup and you want to undo it | Stop other config edits, inspect the printed backup, and restore that file manually. Reopen Pi. Session inference settings can be replaced by another preset or your saved `/math config` file. |
 | Out of memory, swapping, or very slow output | Close other large apps, keep concurrency 1, try a smaller model. Reducing context must be done in both the server and the [Pi/settings entries](LOCAL-MODELS.md#memory-and-context). |
+| A stage exceeds the invocation limits | Try `/math profile single` and `/math doctor`. Repeating a run with the same impossible settings cannot finish the stage. |
 | Timed out | Check whether the server is still loading weights or CPU-offloading. Start with a smaller model/task. A new run creates a new budget; repeated hosted attempts can be billed. |
 | No final answer / ended with length | Reasoning may have used the output allowance. Lower effort or deliberately increase the combined output cap within server limits; see [generation settings](MODELS.md#generation-settings). |
 | Invalid JSON / schema rejected | Check the chat template and reasoning parser. Keep `structuredOutput: "prompt"` for initial setup; native schema support is opt-in and server-specific. |

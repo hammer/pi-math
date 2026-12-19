@@ -3,9 +3,32 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import { ancestors, descendants, reviseGraph, validatePlan } from "./graph.ts";
-import { humanDecision, obligationIds } from "./proof.ts";
+import { collectAllObjections, humanDecision, nextPlanPhase, obligationIds } from "./proof.ts";
 import { IssueSchema, PlanSchema, SectionSchema, StateSchema, resolveIdPrefix, sectionAuthor, type Bundle, type Objection, type ProofPlan, type ResearchState, type Section } from "./schema.ts";
 import { hash } from "./store.ts";
+export { collectAllObjections };
+
+/** Only the file path uses quoting. Leave TeX, quotes and whitespace in the proof intact. */
+export function parseEditArgs(raw: string, kind: "section" | "plan") {
+    let filePath: string | undefined;
+    const flags = new Set<string>();
+    const text = raw.replace(/(^|\s)--file(?=\s|$)(?:\s+(@?"[^"]*"|[^\s"]+)(?=\s|$))?/g, (_, _space, path?: string) => {
+        if (filePath) throw new Error("Duplicate --file");
+        if (!path || path.startsWith("--") || path === "@") throw new Error("Supply a file path after --file");
+        filePath = path;
+        return "";
+    }).replace(/(^|\s)--(pin|unpin|force-rebase)(?=\s|$)/g, (_, _space, flag: string) => {
+        if (flags.has(flag)) throw new Error(`Duplicate --${flag}`);
+        flags.add(flag);
+        return "";
+    }).trim();
+    const wantPin = flags.has("pin"), wantUnpin = flags.has("unpin"), forceRebase = flags.has("force-rebase");
+    if (kind === "plan" && (wantPin || wantUnpin)) throw new Error("Only sections can be pinned");
+    if (wantPin && wantUnpin) throw new Error("Cannot combine --pin and --unpin");
+    if (forceRebase && (!filePath || !text || /^--|^["'\s]+$/.test(text)))
+        throw new Error("--force-rebase requires --file and an explicit reason");
+    return { filePath, text, wantPin, wantUnpin, forceRebase };
+}
 
 /** Safe project-contained text file read: rejects symlinks, traversal outside cwd, and files > 2 MB. */
 export async function readProjectText(cwd: string, path: string): Promise<string> {
@@ -51,8 +74,14 @@ export function sectionBaseHash(state: ResearchState, sectionId: string): string
     });
 }
 
+/** A revision can be rebased, but a section still belongs to the same theorem. */
+export function editTargetHash(state: ResearchState): string {
+    return hash({ problem: state.problem, assumptions: [...state.assumptions].sort() });
+}
+
 export interface ParsedEditFile {
     baseArtifactHash?: string | undefined;
+    targetHash?: string | undefined;
     problem?: string | undefined;
     assumptions?: string[] | undefined;
     plan?: ProofPlan | undefined;
@@ -61,6 +90,11 @@ export interface ParsedEditFile {
         claimedResult?: string | undefined;
     } | undefined;
 }
+
+type EditOptions = Pick<ParsedEditFile, "problem" | "assumptions" | "targetHash"> & {
+    expectedBaseHash?: string | undefined;
+    forceRebase?: boolean | undefined;
+};
 
 const LockedJsonEditSchema = z.object({
     baseArtifactHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -82,7 +116,12 @@ export function parseLockedEditFile(raw: string): ParsedEditFile {
         const parsed = LockedJsonEditSchema.parse(JSON.parse(trimmed));
         return parsed;
     }
-    const baseMatch = /<!--\s*pi-math-base-hash:\s*([a-f0-9]{64})\s*-->/.exec(trimmed);
+    const locks: Record<string, string> = {};
+    for (const [, kind, value] of trimmed.matchAll(/<!--\s*pi-math-(base|target)-hash:\s*([\s\S]*?)-->/g)) {
+        if (locks[kind!] || !/^[a-f0-9]{64}$/.test(value!.trim()))
+            throw new Error(`Invalid or repeated pi-math-${kind}-hash header. Copy a fresh template from /math export --blueprint.`);
+        locks[kind!] = value!.trim();
+    }
     const problemMatch = /<!--\s*pi-math-problem:\s*([^\n]+?)\s*-->/.exec(trimmed);
     const claimedMatch = /<!--\s*pi-math-claimed-result:\s*([^\n]+?)\s*-->/.exec(trimmed);
     const body = trimmed
@@ -91,7 +130,8 @@ export function parseLockedEditFile(raw: string): ParsedEditFile {
     if (!body)
         throw new Error("Edit file contains no mathematical body after metadata comments");
     return {
-        ...(baseMatch ? { baseArtifactHash: baseMatch[1]! } : {}),
+        ...(locks.base ? { baseArtifactHash: locks.base } : {}),
+        ...(locks.target ? { targetHash: locks.target } : {}),
         ...(problemMatch ? { problem: problemMatch[1]!.trim() } : {}),
         section: {
             body,
@@ -112,7 +152,9 @@ function assertBaseLock(state: ResearchState, expectedBaseHash: string | undefin
         throw new Error("--force-rebase requires an explicit reason");
 }
 
-function assertNoTargetDrift(state: ResearchState, file: Pick<ParsedEditFile, "problem" | "assumptions">): void {
+function assertNoTargetDrift(state: ResearchState, file: EditOptions): void {
+    if (file.targetHash && file.targetHash !== editTargetHash(state))
+        throw new Error("This template belongs to a different target or assumptions. Export a fresh blueprint for this proof.");
     if (file.problem !== undefined && file.problem !== state.problem)
         throw new Error("Edit file changed the target statement; use /math amend to change the target");
     if (file.assumptions !== undefined) {
@@ -123,8 +165,15 @@ function assertNoTargetDrift(state: ResearchState, file: Pick<ParsedEditFile, "p
     }
 }
 
+/** Editing invalidates a global verdict. Its objections still need a disposition. */
+function invalidateReview(state: ResearchState) {
+    if (state.verification?.objections.length)
+        state.pendingReviewObjections = state.verification.objections;
+    state.verification = null;
+}
+
 /** Human-only plan co-editing: validates DAG & obligations and applies minimal transitive invalidation. */
-export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: string, options: { expectedBaseHash?: string | undefined; forceRebase?: boolean | undefined; problem?: string | undefined; assumptions?: string[] | undefined } = {}): { invalidated: string[]; preserved: string[]; pending: string[]; approvedFromGate: boolean } {
+export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: string, options: EditOptions = {}): { invalidated: string[]; preserved: string[]; pending: string[] } {
     if (!state.plan)
         throw new Error("No proof plan exists yet; approve a route and decompose first");
     if (!reason.trim())
@@ -134,7 +183,6 @@ export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: stri
     const validated = PlanSchema.parse(nextPlan);
     validatePlan(validated, obligationIds(state));
     const oldPlan = state.plan;
-    const approvedFromGate = state.phase === "awaiting-plan";
     const revised = reviseGraph(oldPlan, validated, state.sections, []);
     const preserved: string[] = [], invalidated: string[] = [], pending: string[] = [];
     for (const s of validated.sections) {
@@ -148,17 +196,18 @@ export function editPlan(state: ResearchState, nextPlan: ProofPlan, reason: stri
     }
     state.plan = validated;
     state.sections = revised;
-    state.verification = null;
+    invalidateReview(state);
     state.failure = null;
-    state.phase = Object.values(state.sections).every(p => p.status === "accepted") ? "verify" : "solve";
-    humanDecision(state, "edit", `Edited plan (${invalidated.length} invalidated, ${preserved.length} preserved, ${pending.length} pending${approvedFromGate ? "; approved from awaiting-plan" : ""}): ${reason.trim()}`);
+    if (state.phase !== "awaiting-plan")
+        state.phase = nextPlanPhase(state);
+    humanDecision(state, "edit", `Edited plan (${invalidated.length} invalidated, ${preserved.length} preserved, ${pending.length} pending): ${reason.trim()}`);
     state.revision++;
     StateSchema.parse(state);
-    return { invalidated, preserved, pending, approvedFromGate };
+    return { invalidated, preserved, pending };
 }
 
 /** Human-only section co-authoring: updates a section, optionally pins it, and invalidates only downstream dependents. */
-export function editSection(state: ResearchState, sectionId: string, update: { body: string; claimedResult?: string | undefined; pin?: boolean | undefined }, reason: string, options: { expectedBaseHash?: string | undefined; forceRebase?: boolean | undefined; problem?: string | undefined; assumptions?: string[] | undefined } = {}): { invalidated: string[]; preserved: string[] } {
+export function editSection(state: ResearchState, sectionId: string, update: { body: string; claimedResult?: string | undefined; pin?: boolean | undefined }, reason: string, options: EditOptions = {}): { invalidated: string[]; preserved: string[] } {
     if (!state.plan)
         throw new Error("No proof plan exists yet");
     if (!reason.trim())
@@ -187,7 +236,7 @@ export function editSection(state: ResearchState, sectionId: string, update: { b
     const preservedObjections = priorObjs.filter(o => {
         if (seenObj.has(o.id)) return false;
         seenObj.add(o.id);
-        return o.humanDisposition?.kind === "override" || o.source === "human";
+        return o.severity !== "minor" || o.humanDisposition?.kind === "override" || o.source === "human";
     });
     const bundle: Bundle<Section> = {
         id: `human-edit-${sectionId}-${randomUUID().slice(0, 8)}`,
@@ -212,9 +261,10 @@ export function editSection(state: ResearchState, sectionId: string, update: { b
     };
     const preserved = state.plan.sections.map(s => s.id).filter(id => id !== sectionId && !downstream.includes(id) && revised[id]?.status === "accepted");
     state.sections = revised;
-    state.verification = null;
+    invalidateReview(state);
     state.failure = null;
-    state.phase = Object.values(state.sections).every(p => p.status === "accepted") ? "verify" : "solve";
+    if (state.phase !== "awaiting-plan")
+        state.phase = nextPlanPhase(state);
     humanDecision(state, "edit", `Edited section ${sectionId} (${nextAuthor}, pinned=${update.pin ?? true}; invalidated ${downstream.join(", ") || "none"}): ${reason.trim()}`);
     state.revision++;
     StateSchema.parse(state);
@@ -251,8 +301,8 @@ export function steerSection(state: ResearchState, sectionId: string, guidance: 
     if (progress.status === "accepted") {
         const affected = [...descendants(state.plan, [sectionId])];
         state.sections = reviseGraph(state.plan, state.plan, state.sections, [sectionId]);
-        state.verification = null;
-        state.phase = "solve";
+        invalidateReview(state);
+        if (state.phase !== "awaiting-plan") state.phase = "solve";
         invalidated = affected;
     }
     else if (progress.status === "failed" || state.phase === "blocked") {
@@ -269,31 +319,6 @@ export function steerSection(state: ResearchState, sectionId: string, guidance: 
     state.revision++;
     StateSchema.parse(state);
     return { invalidated, unblocked };
-}
-
-/** Collect every objection currently attached across strategy, gate, sections (including pending human objections), and global verification. */
-export function collectAllObjections(state: ResearchState): { location: string; objection: Objection }[] {
-    const out: { location: string; objection: Objection }[] = [];
-    const seen = new Set<string>();
-    const push = (location: string, objection: Objection) => {
-        const key = `${location}:${objection.id}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        out.push({ location, objection });
-    };
-    for (const o of state.strategy?.objections ?? [])
-        push("strategy", o);
-    for (const o of state.gate?.objections ?? [])
-        push("gate", o);
-    for (const [id, p] of Object.entries(state.sections)) {
-        for (const o of p.pendingObjections ?? [])
-            push(`section:${id}`, o);
-        for (const o of p.candidate?.objections ?? [])
-            push(`section:${id}`, o);
-    }
-    for (const o of state.verification?.objections ?? [])
-        push("verify", o);
-    return out;
 }
 
 /** Human-only objection injection into the immutable ledger. */
@@ -331,7 +356,7 @@ export function addHumanObjection(state: ResearchState, input: { claim: string; 
             state.phase = "explore";
         if (issue.scope === "section" && sections.length && state.plan) {
             state.sections = reviseGraph(state.plan, state.plan, state.sections, sections);
-            state.verification = null;
+            invalidateReview(state);
             if (state.phase === "revise" || state.phase === "verify")
                 state.phase = "solve";
         }

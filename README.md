@@ -1,69 +1,104 @@
 # Pi Math
 
-A mathematical research helper for [Pi](https://pi.dev/) that keeps a human in charge of the argument. It turns a question into a reviewed strategy, a dependency-aware proof plan, independently critiqued section drafts, and a whole-proof review. A complementary discovery loop proposes conjectures from weighted data, exposes counterexamples, and feeds executed proof outcomes back into the next search.
+Pi Math is a [Pi](https://pi.dev/) extension for checking conjectures and writing proofs. You can try the mathematics before setting up a model.
 
-Implemented from the harness ideas in [Stellar Colosseum](https://arxiv.org/abs/2609.15983) and [Discovering mathematical concepts through a multi-agent system](https://arxiv.org/abs/2603.04528). See the [paper-to-code map](docs/RESEARCH.md) for mechanisms, tests, and explicit adaptations. This project does not reproduce either paper's trained policies, benchmark scores, or discoveries.
+| Try this | What happens | What to inspect |
+| --- | --- | --- |
+| `npm run demo` | Checks two supplied statements offline | Counterexamples and an algebraic certificate |
+| `/math example` in Pi | Searches the bundled data for conjectures offline | Why the search rejects one certified statement and keeps another |
+| `/math start …` then `/math run` | Sends a proof task to model workers | The strategy, plan, draft and objections before you accept |
 
-## Start here
+## Check a claim in a terminal
 
-Follow the **[beginner walkthrough](docs/ONBOARDING.md)** to choose a hosted or local model, connect it, and work through a familiar induction proof. It explains the vocabulary, expected results, and common fixes.
-
-Already running Pi with this extension? Use `/math setup` to choose a preset, preview it with `/math setup <name>`, apply with `--apply`, then run `/math doctor`. Offline diagnostics send no inference; the optional `--probe` sends two bounded requests. Eleven presets cover hosted DeepSeek/Qwen/Kimi and local Ollama, Unsloth/llama.cpp, LM Studio, PrismML Bonsai, ds4/DwarfStar, and vLLM. Recipes are source-reviewed and mock-tested; [live hardware/model validation is still pending](docs/ONBOARDING-VALIDATION.md).
-
-## Install
-
-Requires **Node 22.19+** and **Pi 0.85.1** (`pi --version`); the integration is tested against that published version, and older global Pi binaries can fail silently when loading the extension. With GitHub credentials that can read this repository:
-
-```sh
-pi install git:github.com/hammer/pi-math
-```
-
-For a project-local install, pass `-l` (`pi install <source> -l`) and approve project trust in Pi when prompted (or pass `--approve` in non-interactive runs). Then start Pi, or run `/reload` in an existing session. Pi resolves the package's extension entry and runtime dependencies. Alternatively, for development (and to access `examples/*.json`):
+Use Node **22.19+** and Git. The repository is public. After installing dependencies, the demo and verifier run without credentials, a model or Lean.
 
 ```sh
 git clone https://github.com/hammer/pi-math.git
 cd pi-math
 npm ci --ignore-scripts
-pi -e ./src/extension.ts
+npm run demo
+npm run verify:certificate -- test-output/demo/certificate.json
 ```
 
-Use a project you trust in Pi. Follow the setup guide to select a model (or use `/math setup current-model --apply` if you already authenticated a model in Pi); hosted providers need authentication and local providers need a running server. Nested workers use Pi's model registry and scoped-model restrictions. They have isolated contexts and no tools.
-
-## Work on a proof
+Look for `torus` and `two-spheres`. The guess **V − E + F = 2** fits every initially visible example. Across all six rows it fails on those two. The demo then gives the checker a second statement and two rank-nullity assumptions.
 
 ```text
-/math start Prove that every finite subgroup of the multiplicative group of a field is cyclic.
-/math run
-/math show route
+Given   r1 + n1 = E    and    r2 + n2 = F
+Check   V − E + F = (V − r1) − (n1 − r2) + n2
 ```
 
-The run stops at a human gate. `/math status` summarizes the route, obligations, gateway test, objections, and review-cone alignment; `/math show [route|plan|section <id>|draft]` prints full details inline without exporting first. If the route is suitable, use `/math approve <reason>`, then `/math run`. Inspect and approve the section plan at the next gate. Further runs construct eligible sections, retry local failures, and review the assembled proof. Budgets or errors can stop a run earlier; `/math status` explains the state.
+Substitute for E and F on the left to check the identity by hand. The verifier should print **Certificate verified**. It checks the algebra under the stated assumptions. [The fixture guide](docs/DATA.md#euler-fixture) explains what the variables mean and which topology facts are assumed.
 
-### Co-proving, semantic review, Theory Registry, and abstraction
+## Run a search inside Pi
 
-- **Human co-authoring & steering:** Export a living blueprint with `/math export --blueprint`, edit a section in a project-local `.md` file using its scoped `<!-- pi-math-base-hash: ... -->` lock, and apply with `/math edit section <id> --file @path.md` (auto-pinning the section and invalidating only downstream dependents), or steer a section with `/math edit steer <id> <guidance>`.
-- **Non-destructive objections & semantic review cone:** Inspect or inject objections with `/math object list|add|respond|override`, audit semantic bottlenecks with `/math audit cone`, and record hash-bound sign-offs with `/math audit align <id> <reason>`. Unique ID prefixes work across `object`, `audit`, and `theory` commands.
-- **Persistent Theory Registry & abstraction digestion:** After a proof has accepted sections, extract hypotheses/abstractions via `/math abstract generalize` or helper lemmas via `/math abstract refactor`. Inspect with `/math theory show <prefix>`, promote and pin for reuse across future theorems with `/math theory promote <prefix> --pin <reason>`, list archived theorems with `/math runs`, and synthesize cross-theorem interfaces/analogies/obstructions with `/math abstract unify current <pastRunHash>`.
-- **Acceptance & Collaboration Card:** After global review succeeds, `/math accept <reason>` records **human acceptance**, distinct from a formal certificate. `/math export [--blueprint] [--card]` writes `research.md`, `proof.tex`, `research.json`, `review-cone.md`, `blueprint.md`, and `collaboration-card.md`/`.json`.
+From that checkout, use the Pi **0.85.1** installed by the lockfile. An older global `pi` can fail to load the extension.
 
-Use `/math reexplore <reason>` when the central idea fails, or `/math amend <new target>` to change the problem and invalidate the current argument. Record reusable observations through the `math_note` tool.
+```sh
+npm exec -- pi -e ./src/extension.ts
+```
 
-The original default `[4, 2, 1]` sampling tree (`compact`) uses 14 calls/stage with one reviewer; `paper` uses `[16, 8, 5, 1]` (60 calls/stage); onboarding presets and `/math profile single` use `[1]` (2 calls/stage) for a manageable first session. Settings applied via `/math setup --apply`, `/math config`, or `/math profile` persist as project defaults in `.pi/math/settings.json` for future sessions. `/math sessions` and `/math restore <hash>` recover checkpoints from `.pi/math/` if a `/math`-only Pi session exited before Pi flushed a `.jsonl` transcript. `/math config` displays limits; `/math cancel` cancels current work. Read [configuration and budgets](docs/USAGE.md#configuration-and-budgets) before increasing widths.
+Already using Pi 0.85.1 in a different project? In a trusted project, run `pi install git:github.com/hammer/pi-math -l`, confirm the trust prompt and start Pi or use `/reload`. The project-local install includes the data.
 
-## Explore conjectures
+Type `/math example` **inside Pi**. It runs a separate symbolic search, writes a new export under `.pi/math/` and leaves the current dataset, proof and settings alone. Round two gets a certificate for rearranging a given premise. The search keeps going. In round three it finds the conditional statement `V − E + n1 = n2 ⇒ V − F + r2 = r1`. [Verify its certificate](docs/VERIFY.md#verify-an-exported-discovery-round) using the path Pi prints.
 
-From a **git checkout of this repository** (these sample files are not copied into unrelated projects after `pi install`), an offline symbolic policy can run without model credentials:
+To work on the example as your current dataset, run the following in Pi from the checkout. This changes the discovery policy, replaces the discovery dataset and uses your configured prover. The default algebra checker runs offline.
 
 ```text
-/math config examples/symbolic-config.json
+/math discover policy symbolic
 /math dataset examples/euler-data.json
 /math discover run
 /math export
 ```
 
-The default discovery policy uses models instead. Both policies follow the same controller → local feature spotters → logical scaffolder → executed check → skeptical data update loop. Zero-weight rows are withheld from proposers. Only the skeptic and exact evaluator see the whole dataset. Unknown proof outcomes are returned as feedback, never treated as counterexamples.
+`/math use-conjecture` turns the last candidate and its original premises into a proof task. For your own data, see the [dataset reference](docs/DATA.md).
 
-`/math use-conjecture` moves the last conjecture and its explicit premises into the proof workflow. `/math premise <reason>` can add a machine-checked conjecture to the discovery background. See the [dataset and expression reference](docs/DATA.md).
+## Work on a proof
+
+Try the sum of the first n odd integers. If Pi already has an authenticated model selected, use `/math setup current-model --apply`. Otherwise [connect a hosted or local model](docs/ONBOARDING.md#choose-a-model). Run `/math doctor` and check the worker destination before continuing.
+
+**The first `/math run` sends the problem and relevant context to the configured workers.** Hosted calls may cost money. The two-section example with `single` and no retries uses 5 calls to reach the route decision, 2 for the plan and 7 for the proof and review. Each run starts a fresh budget. Human acceptance records your judgment about the draft.
+
+```text
+/math profile single
+/math start Prove that for every integer n >= 1, the sum of the first n positive odd integers is n^2.
+/math run
+/math show route
+```
+
+The following decisions fit one scripted run. Inspect what your model actually proposes before each decision.
+
+**Route.** Induct on the number of terms. Check that the next odd term is the difference between consecutive squares.
+
+```text
+/math approve The next term is (k+1)^2 - k^2 = 2k+1.
+/math run
+/math show plan
+```
+
+**Plan.** The first section must explain the indexing and base case. The second can then use that formula in the induction step.
+
+```text
+/math approve The base case covers n=1 and the step depends on the indexing formula.
+/math run
+/math show draft
+/math object list
+/math audit cone
+```
+
+**Draft.** The j-th positive odd integer is 1 + 2(j−1) = 2j−1. Let S(n) be the sum of the first n terms. Then S(1) = 1 = 1². For an integer k ≥ 1, assume S(k) = k². Then S(k+1) = S(k) + 2(k+1) − 1 = k² + 2k + 1 = (k+1)². Induction proves the claim for every integer n ≥ 1.
+
+**Acceptance.** At `awaiting-acceptance`, check the actual draft and resolve material objections and disputes. If you agree, record why and export.
+
+```text
+/math accept I checked the indexing, base case and induction step for all positive integers.
+/math export
+```
+
+The export includes `research.md` for reading and `research.json` for inspection. A reviewed prose argument still needs independent checking. See the [walkthrough](docs/ONBOARDING.md) for editing, recovering from a stop and challenging a step, or the [command reference](docs/USAGE.md) for theory reuse and larger search budgets.
+
+## Keep project data local
+
+Add `.pi/math/` to your project's `.gitignore` before starting. This checkout already ignores `.pi/`. Checkpoints and exports can contain full questions, worker requests and responses. Inspect files before sharing them. Local-only mode restricts Pi Math workers to loopback addresses. Ordinary Pi conversation uses the parent model selected in `/model`.
 
 ## Verify the implementation
 
@@ -100,4 +135,4 @@ An optional Lean adapter runs a deterministic translation in a locally configure
 - [Executed example evidence](docs/evidence/demo.json) and [ablation trajectories](docs/evidence/ablations.json)
 - [Incremental work issues](https://github.com/hammer/pi-math/issues?q=is%3Aissue)
 
-Research files contain your mathematical questions and full worker prompts/responses. Audit files are saved in the current project's `.pi/math/`. Worker prompts are sent to your configured inference provider; hosted services receive them. Local-only worker mode requires a loopback server, and ordinary Pi conversation uses its separately selected parent model. Preserve that directory with the corresponding Pi session to resume its checkpoints. The repository ignores it by default.
+Pi Math adapts ideas from [Stellar Colosseum](https://arxiv.org/abs/2609.15983) and [Discovering mathematical concepts through a multi-agent system](https://arxiv.org/abs/2603.04528). The [paper-to-code map](docs/RESEARCH.md) explains which mechanisms are implemented and the limits of the experiments.

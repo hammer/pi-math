@@ -17,7 +17,7 @@ npm pack --dry-run
 
 The lockfile fixes the development/runtime dependency graph. `--ignore-scripts` avoids unnecessary install hooks. No model credentials or Lean installation are required for these checks. The test runner is Node's built-in test runner with `tsx` as a TypeScript import hook. CI uploads example output for inspection.
 
-The initial release includes [demo evidence](evidence/demo.json), its [independently verifiable certificate](evidence/certificate.json), and the [complete ablation trajectories](evidence/ablations.json). A repeated local ablation matched byte-for-byte. Run `npm run verify:certificate -- docs/evidence/certificate.json` to check the committed certificate directly.
+This checkout includes [demo evidence](evidence/demo.json), its [independently verifiable certificate](evidence/certificate.json), and the [complete ablation trajectories](evidence/ablations.json). A repeated local ablation matched byte-for-byte. Run `npm run verify:certificate -- docs/evidence/certificate.json` to check the committed certificate directly.
 
 ## What the tests actually exercise
 
@@ -55,7 +55,19 @@ The exact algebra checker is a small trusted computing base. It is separate from
 | No proof feedback | Prover still runs for measurement; outcomes withheld from future policy inputs |
 | Regression only | All data visible, controls fixed, no proof feedback |
 
-With the corrected nondegeneracy checks, the supplied fixture produces zero successful episodes in every mode. The earlier full-loop 5/5 was an algebraic rearrangement of one supplied rank-nullity premise, not a discovery. The fixture and heuristic are deliberately small. This is an engineering regression experiment, with no statistical significance or comparison to the papers' trained systems claimed. See `test-output/ablations/report.json` and [REPLICATION.md](REPLICATION.md) to assess what changed and why.
+The [five-seed results](evidence/ablations.md) are **5/5 full, 5/5 no skeptic, 0/5 no proof feedback and 0/5 regression only**. All ten successes end on the same implication in round three. Round two also has a certificate, but its conclusion just rearranges a premise. This is why counting certificates gives a different answer from counting successful episodes. See [the algebra and the larger experiment](REPLICATION.md#six-row-smoke-test).
+
+CI compares the demo, certificate, ablation and Colosseum outputs with the committed files, including the per-episode JSON. A manual workflow run also compares the 30-dataset discovery summary on Node 24.
+
+## Verify an exported discovery round
+
+Run `/math example` in Pi. Copy the full round-three certificate path printed by Pi. From a checkout with dependencies installed, substitute that path in the following command.
+
+```sh
+npm run verify:certificate -- "/path/to/export-XXXXXX/certificate-round-3.json"
+```
+
+The same files accompany `/math export` for algebraically certified rounds. The verifier reads each round’s original expression, ordered premises and any definitions it uses. Try changing a premise in a copy. The verifier should reject it. `research.json` contains the complete session and may include private prompts. Share the individual certificate when all you need is the algebra.
 
 ## Model onboarding verification
 

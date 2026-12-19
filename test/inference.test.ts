@@ -3,8 +3,19 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { Broker, BudgetError, sample, seededRandom, type Worker } from "../src/inference.ts";
 import { ConfigSchema } from "../src/schema.ts";
-import { StageRunner } from "../src/tree.ts";
+import { stageBudget, StageRunner } from "../src/tree.ts";
 const output = z.object({ value: z.number() }).strict();
+test("tree preflight uses role caps, accepts exact limits and refuses impossible trees before dispatch", async () => {
+    const config = ConfigSchema.parse({ widths: [2, 1], reviewers: 2, maxCalls: 9, maxReservedOutputTokens: 1792,
+        generation: { generate: { maxOutputTokens: 256 }, "section/critic": { maxOutputTokens: 128 }, synthesize: { maxOutputTokens: 512 } } });
+    assert.deepEqual(stageBudget("section", config), { calls: 9, tokens: 1792, error: null });
+    let calls = 0;
+    for (const limits of [{ maxCalls: 8 }, { maxReservedOutputTokens: 1791 }]) {
+        const runner = new StageRunner(new Broker({ async complete() { calls++; throw new Error("unexpected dispatch"); } }, { ...config, ...limits }));
+        await assert.rejects(runner.run("section", "write", {}, output), BudgetError);
+    }
+    assert.equal(calls, 0);
+});
 test("concurrent requests share strict call reservations and a concurrency limit", async () => {
     let active = 0, peak = 0;
     const worker: Worker = { async complete() { active++; peak = Math.max(peak, active); await new Promise(r => setTimeout(r, 5)); active--; return { text: '{"value":1}' }; } };

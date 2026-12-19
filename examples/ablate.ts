@@ -58,11 +58,11 @@ const summary = modes.map(mode => {
         meanDistinctConjectures: rows.reduce((s, r) => s + r.distinctConjectures, 0) / rows.length,
         meanVisibleAtEnd: rows.reduce((s, r) => s + r.visibleAtEnd, 0) / rows.length };
 });
-const caveat = "Small deterministic engineering ablation using a bounded enumerator and exact linear prover on hand-written data. No learned MADDPG policies, PySR, live models, statistical significance, or replication of paper results is claimed. All modes still measure proof outcomes; the feedback ablation withholds them from the policy. A success is relative to supplied premises, not a new theorem.";
+const caveat = "A bounded search and an exact linear prover run on six hand-written rows. A success means a conjecture passed the nondegeneracy checks and has a certificate conditional on the supplied premises. All modes record proof outcomes. The feedback ablation hides them from future policy inputs, including history. This fixture measures software behavior only.";
 const report = { version: 1, seeds: [11, 29, 47, 71, 101], roundLimit: 3, caveat, summary, results };
 const out = resolve(process.argv[2] ?? "test-output/ablations");
 await mkdir(out, { recursive: true });
 await writeFile(join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");
-const md = `# Offline ablation\n\n${caveat}\n\n| Mode | Episodes | Successful episodes | Mean distinct conjectures | Mean visible rows |\n| --- | ---: | ---: | ---: | ---: |\n${summary.map(r => `| ${r.mode} | ${r.episodes} | ${r.successfulEpisodes} | ${r.meanDistinctConjectures} | ${r.meanVisibleAtEnd} |`).join("\n")}\n\nAll trajectories, exposures and seeds are in report.json. Five seeds perturb initial weights on one fixture; they are not five independent mathematical tasks.\n`;
+const md = `# Offline ablation\n\n${caveat}\n\n| Mode | Episodes | Successful episodes | Mean distinct conjectures | Mean visible rows |\n| --- | ---: | ---: | ---: | ---: |\n${summary.map(r => `| ${r.mode} | ${r.episodes} | ${r.successfulEpisodes} | ${r.meanDistinctConjectures} | ${r.meanVisibleAtEnd} |`).join("\n")}\n\nFive seeds perturb the initial weights of a single task. The JSON report records the trajectories, exposures and seeds.\n`;
 await writeFile(join(out, "report.md"), md);
 console.log(md);

@@ -8,6 +8,7 @@ import { getPreset, PRESET_REVISION, type Preset } from "./presets.ts";
 import { isLoopback, PiWorker, selectedParentModel, workerSettings, type WorkerContext } from "./adapter.ts";
 import { Broker, throwIfAborted } from "./inference.ts";
 import { ConfigSchema, ReviewSchema, type Config } from "./schema.ts";
+import { stageBudget } from "./tree.ts";
 
 function record(v: unknown, label: string): Record<string, unknown> {
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${label} must be a JSON object; the existing file was not changed.`);
@@ -104,7 +105,8 @@ export function setupMessage(r: SetupResult): string {
 }
 export interface Check { level: "ok" | "warning" | "error"; message: string; }
 export interface DoctorReport { ok: boolean; checks: Check[]; parent: string | null; workers: { role: string; model: string; endpointOrigin: string | null; reasoning: string | number; context: number | null; maxOutputTokens: number }[]; }
-const ROLES = ["curator", ...["explore", "gate", "decompose", "section", "verify", "revise"].flatMap(s => ["generate", "critic", "synthesize"].map(r => `${s}/${r}`)), ...["controller", "feature", "scaffold", "skeptic"].map(r => `discovery/${r}`)];
+const STAGES = ["explore", "gate", "decompose", "section", "verify", "revise"];
+const ROLES = ["curator", ...STAGES.flatMap(s => ["generate", "critic", "synthesize"].map(r => `${s}/${r}`)), ...["controller", "feature", "scaffold", "skeptic"].map(r => `discovery/${r}`)];
 export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
     const checks: Check[] = [], workers: DoctorReport["workers"] = [];
     const [major, minor] = process.versions.node.split(".").map(Number);
@@ -140,7 +142,14 @@ export function doctor(ctx: WorkerContext, config: Config): DoctorReport {
     if (config.localOnly && (!parentModel || !isLoopback(parentModel.baseUrl))) checks.push({ level: "warning", message: "Workers are local-only, but ordinary Pi conversation is not configured locally. Select the local model with /model before typing ordinary messages; /math commands run the workers directly." });
     if (config.localOnly && config.concurrency > 1) checks.push({ level: "warning", message: "Multiple local workers increase memory use and server queueing. Begin with concurrency 1." });
     checks.push({ level: "warning", message: "Offline checks cannot establish available RAM, the server's actual context/loaded weights, or mathematical quality. No inference was sent." });
-    checks.push({ level: "ok", message: `The selected tree uses ${config.widths.reduce((a, b) => a + b, 0) * (1 + config.reviewers)} model calls per stage, plus curation and other stages. Budgets reset with each /math step or /math run.` });
+    const budgets = STAGES.map(stage => ({ stage, ...stageBudget(stage, config) }));
+    const failures = budgets.filter(b => b.error);
+    for (const error of new Set(failures.map(b => b.error))) {
+        const stages = failures.filter(b => b.error === error).map(b => b.stage);
+        checks.push({ level: "error", message: `Each of these stages (${stages.join(", ")}) ${error}` });
+    }
+    if (!failures.length)
+        checks.push({ level: "ok", message: `Each proof tree needs at least ${budgets[0]!.calls} model calls. Trees, retries and curation share one budget per /math step or /math run.` });
     const unique = [...new Map(checks.map(c => [`${c.level}:${c.message}`, c])).values()];
     return { ok: !unique.some(c => c.level === "error"), checks: unique, parent, workers };
 }

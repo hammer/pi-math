@@ -8,6 +8,7 @@ import { Broker, type Worker } from "../src/inference.ts";
 import { StageRunner } from "../src/tree.ts";
 import { ObjectStore, CHECKPOINT_TYPE } from "../src/store.ts";
 import { type ProofPlan } from "../src/schema.ts";
+import { addHumanObjection, collectAllObjections, disposeObjection, editSection } from "../src/coauthor.ts";
 const plan: ProofPlan = { title: "Even sum", abstract: "Use two independent parity lemmas", conclusionId: "c", sections: [
         { id: "a", title: "First", task: "First lemma", dependsOn: [], obligations: [] },
         { id: "b", title: "Second", task: "Second lemma", dependsOn: [], obligations: [] },
@@ -77,6 +78,83 @@ test("full proof workflow pauses for human decisions and distinguishes acceptanc
     assert.equal(state.decisions.at(-1)!.kind, "accept");
     assert.throws(() => approve(state, "Again"));
 });
+test("a global accept cannot silently discharge a local objection after a human edit", async () => {
+    const { state, engine } = setup();
+    await engine.run();
+    approve(state, "Route");
+    await engine.run();
+    approve(state, "Plan");
+    await engine.run();
+    const obj = addHumanObjection(state, { claim: "Check parity", reason: "Last step", severity: "major", scope: "section", sections: ["c"] });
+    editSection(state, "c", { body: "Thus the sum is even." }, "Rewritten");
+    await engine.run();
+    assert.equal(state.phase, "awaiting-acceptance");
+    assert.throws(() => approve(state, "Looks good"), /unresolved serious objections/);
+    disposeObjection(state, obj.id, "Here is my explanation", "responded");
+    assert.throws(() => approve(state, "Looks good"), /object override/);
+    disposeObjection(state, obj.id, "2a + 2b = 2(a+b)", "override");
+    approve(state, "Checked parity");
+    assert.equal(state.phase, "accepted");
+});
+
+test("editing a reviewed proof carries objections into the next review without keeping a stale verdict", async () => {
+    const { state, engine } = setup();
+    await engine.run();
+    approve(state, "Route");
+    await engine.run();
+    approve(state, "Plan");
+    await engine.run();
+    const obj = addHumanObjection(state, { claim: "Check the notation", reason: "Last line", severity: "major", scope: "artifact" });
+    editSection(state, "c", { body: "Thus the sum is even." }, "Rewritten");
+    assert.equal(state.verification, null);
+    assert.equal(collectAllObjections(state)[0]!.objection.id, obj.id);
+    await engine.run();
+    assert.equal(collectAllObjections(state).length, 0);
+    assert.equal(engine.state.verification!.reviews[0]!.review.resolved[0]!.id, obj.id);
+});
+
+test("gate objections reach the next route review until explicitly resolved, including after re-exploration", async () => {
+    for (const restart of [false, true]) {
+        const { state, engine } = setup();
+        await engine.run();
+        const obj = addHumanObjection(state, { claim: "Justify indexing", reason: "First term", severity: "major", scope: "strategy" });
+        if (restart) reexplore(state, "Try again");
+        const worker = fake();
+        const review = new ProofEngine(state, new StageRunner(new Broker({ async complete(r) {
+            if (r.role === "explore/critic") {
+                assert.equal(JSON.parse(r.prompt).inheritedObjections[0].id, obj.id);
+                return { text: JSON.stringify({ verdict: "accept", summary: "No argument", issues: [], resolved: [] }) };
+            }
+            return worker.complete(r);
+        } }, state.config)));
+        await review.step();
+        assert.equal(state.strategy!.objections[0]!.id, obj.id);
+        await review.step();
+        assert.equal(state.phase, "explore");
+        await engine.run();
+        assert.equal(state.phase, "awaiting-route");
+        assert.deepEqual(state.strategy!.objections, []);
+    }
+});
+
+test("impossible trees spend neither exploration rounds nor section attempts on repeated steps", async () => {
+    const { state, engine } = setup();
+    state.config.maxCalls = 1;
+    for (let i = 0; i < 2; i++) await assert.rejects(engine.step(), /requires at least 2 calls/);
+    assert.equal(engine.runner.broker.usage.calls, 0);
+    assert.equal(state.round, 0);
+    state.config.maxCalls = 32;
+    await engine.run();
+    approve(state, "Route");
+    await engine.run();
+    approve(state, "Plan");
+    const calls = engine.runner.broker.usage.calls;
+    state.config.maxReservedOutputTokens = 4096;
+    await assert.rejects(engine.step(), /8192 reserved output tokens/);
+    assert.equal(state.sections.a!.attempts, 0);
+    assert.equal(engine.runner.broker.usage.calls, calls);
+});
+
 test("an unstable readiness judgment cannot pass even when it says ready", async () => {
     const { state, engine } = setup({ badGate: true });
     await engine.step();

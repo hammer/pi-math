@@ -87,11 +87,13 @@ export function reviseGraph(old: ProofPlan, next: ProofPlan, progress: Record<st
         const before = progress[s.id];
         if (before && !affected.has(s.id))
             return [s.id, structuredClone(before)];
+        const pending = [...(before?.pendingObjections ?? []),
+            ...(before?.candidate?.objections ?? []).filter(o => o.source === "human" || o.humanDisposition || o.severity !== "minor")];
         return [s.id, {
             ...emptyProgress(),
             previous: before ? [...before.previous, ...(before.candidate ? [before.candidate] : [])] : [],
             ...(before?.steering?.length ? { steering: structuredClone(before.steering) } : {}),
-            ...(before?.pendingObjections?.length ? { pendingObjections: structuredClone(before.pendingObjections) } : {}),
+            ...(pending.length ? { pendingObjections: structuredClone(pending) } : {}),
         }];
     }));
 }

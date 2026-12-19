@@ -1,4 +1,4 @@
-import { collectAllObjections, currentProofHash, sectionBaseHash } from "./coauthor.ts";
+import { collectAllObjections, currentProofHash, editTargetHash, sectionBaseHash } from "./coauthor.ts";
 import { overriddenObjections, resolveIdPrefix, sectionAuthor } from "./schema.ts";
 import { hash } from "./store.ts";
 import type { TheoryEntry } from "./theory.ts";
@@ -226,9 +226,10 @@ export function extractReviewCone(w: Workbench, theoryEntries: readonly TheoryEn
     const coneNodes: AuditedReviewNode[] = [];
     const suppressedNodes: ReviewNode[] = [];
     for (const node of subgraph) {
-        if (node.semanticCritical || node.id === rootId) {
-            const record = w.alignments[node.id] ?? null;
-            coneNodes.push({ ...node, effectiveAlignment: resolveAlignment(record ?? undefined, node.contentHash), alignmentRecord: record });
+        const record = w.alignments[node.id];
+        const effectiveAlignment = resolveAlignment(record, node.contentHash);
+        if (node.semanticCritical || node.id === rootId || effectiveAlignment === "disputed") {
+            coneNodes.push({ ...node, effectiveAlignment, alignmentRecord: record ?? null });
         }
         else
             suppressedNodes.push(node);
@@ -335,7 +336,8 @@ export function renderBlueprint(w: Workbench, theoryEntries: readonly TheoryEntr
                     lines.push(`  ${d} --> ${s.id}`);
             }
             lines.push("```", ``);
-            lines.push(`## Sections & Co-Editing Headers`, ``);
+            lines.push(`## Sections & Co-Editing Headers`, ``, "Keep both hashes when editing a section. The target hash binds the theorem and assumptions even if you rebase.", "");
+            const targetHash = editTargetHash(p);
             for (const s of p.plan.sections) {
                 const prog = p.sections[s.id];
                 const author = sectionAuthor(prog);
@@ -349,6 +351,7 @@ export function renderBlueprint(w: Workbench, theoryEntries: readonly TheoryEntr
                     `- To co-author this section from a file, copy the header below into a project-local \`.md\` file and run \`/math edit section ${s.id} --file @path.md\`:`,
                     "```markdown",
                     `<!-- pi-math-base-hash: ${secHash} -->`,
+                    `<!-- pi-math-target-hash: ${targetHash} -->`,
                     `<!-- pi-math-claimed-result: ${prog?.candidate?.value.claimedResult ?? s.task} -->`,
                     prog?.candidate?.value.body ?? `[Write proof for ${s.id} here]`,
                     "```",
@@ -360,7 +363,7 @@ export function renderBlueprint(w: Workbench, theoryEntries: readonly TheoryEntr
                 ``,
                 `Save the JSON block below (or run \`/math show plan --json\`) into a project-local \`.json\` file, edit the plan DAG, and apply with \`/math edit plan --file @plan.json <reason>\`:`,
                 "```json",
-                JSON.stringify({ baseArtifactHash: baseHash, problem: p.problem, plan: p.plan }, null, 2),
+                JSON.stringify({ baseArtifactHash: baseHash, problem: p.problem, assumptions: p.assumptions, plan: p.plan }, null, 2),
                 "```",
                 ``,
             );
@@ -527,6 +530,7 @@ export function renderCollaborationCardMarkdown(card: CollaborationCard): string
         `| Evidence Class | Status / Count |`,
         `| --- | --- |`,
         `| Global model review verdict | ${card.evidenceLedger.modelGlobalVerdict ?? "not run"} |`,
+        `| Prover checks (current discovery) | ${card.evidenceLedger.discoveryRounds} |`,
         `| Exact algebraic certificates (discovery) | ${card.evidenceLedger.exactCertificates} |`,
         `| Lean-checked goals (discovery) | ${card.evidenceLedger.leanCheckedGoals} |`,
         `| Review-cone semantic alignment | ${card.evidenceLedger.reviewConeAligned}/${card.evidenceLedger.reviewConeTotal} aligned (${card.evidenceLedger.reviewConeStale} stale, ${card.evidenceLedger.reviewConeDisputed} disputed, ${card.evidenceLedger.reviewConeFlagged} flagged) |`,
@@ -556,7 +560,7 @@ export function renderCollaborationCardMarkdown(card: CollaborationCard): string
         `## Audit Totals`,
         ``,
         `- Current proof — Human decisions: ${card.counts.humanDecisions}`,
-        `- Session totals (cumulative) — Model calls: ${card.counts.modelCalls} | Inference artifacts: ${card.counts.inferenceArtifacts} | Executed checks: ${card.counts.executedChecks} | Workbench human events: ${card.counts.workbenchHumanEvents} | Past runs: ${card.counts.pastRuns}`,
+        `- Session totals (cumulative) — Model calls: ${card.counts.modelCalls} | Inference artifacts: ${card.counts.inferenceArtifacts} | Direct math_check calls: ${card.counts.executedChecks} | Workbench human events: ${card.counts.workbenchHumanEvents} | Past runs: ${card.counts.pastRuns}`,
         ``,
         `> ${card.caveat}`,
         ``,

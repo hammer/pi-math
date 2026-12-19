@@ -4,7 +4,7 @@ import { StageRunner } from "./tree.ts";
 import { PROMPTS } from "./prompts.ts";
 import { abstractionWidthsFor, Id, serious, StateSchema, Strings, Text, type Bundle, type ResearchState } from "./schema.ts";
 import { ObjectStore, hash } from "./store.ts";
-import { compactTheoryEntry, emptyReuse, InstantiationMapSchema, loadTheoryEntry, LocalTheoryGraphRetriever, NonExampleSchema, putTheoryEntry, slugifyTheoryId, TheoryEntrySchema, WitnessSchema, type GraphRetriever, type TheoryEntry, type TheoryHost } from "./theory.ts";
+import { compactTheoryEntry, emptyReuse, InstantiationMapSchema, loadTheoryEntry, LocalTheoryGraphRetriever, NonExampleSchema, addTheoryCandidate, slugifyTheoryId, TheoryEntrySchema, WitnessSchema, type GraphRetriever, type TheoryEntry, type TheoryHost } from "./theory.ts";
 import { currentProofHash } from "./coauthor.ts";
 import type { Workbench } from "./workbench.ts";
 
@@ -215,7 +215,8 @@ export async function recordGeneralizationInWorkbench(store: ObjectStore, host: 
             createdAt: now,
             updatedAt: now,
         });
-        await putTheoryEntry(store, host, entry);
+        if (Object.hasOwn(host.theory, id)) continue; // Repeating the same proposal preserves its review history.
+        await addTheoryCandidate(store, host, entry);
         createdIds.push(id);
     }
     return { reportHash, createdIds, flaggedByCritics: flagged };
@@ -261,7 +262,8 @@ export async function recordRefactorInWorkbench(store: ObjectStore, host: Abstra
             createdAt: now,
             updatedAt: now,
         });
-        await putTheoryEntry(store, host, entry);
+        if (Object.hasOwn(host.theory, id)) continue; // Repeating the same proposal preserves its review history.
+        await addTheoryCandidate(store, host, entry);
         createdIds.push(id);
     }
     return { reportHash, createdIds, flaggedByCritics: flagged };
@@ -516,7 +518,7 @@ export async function recordUnificationInWorkbench(store: ObjectStore, host: Abs
     const criticCaveats = bundle.objections.map(o => `Critic [${o.severity}]: ${o.claim} — ${o.reason}`);
     const r = bundle.value;
     const ifaceId = slugifyTheoryId("iface", r.commonInterface.id, hash({ reportHash, statement: r.commonInterface.statement }));
-    await putTheoryEntry(store, host, TheoryEntrySchema.parse({
+    await addTheoryCandidate(store, host, TheoryEntrySchema.parse({
         version: 1,
         id: ifaceId,
         kind: "interface",
@@ -543,7 +545,7 @@ export async function recordUnificationInWorkbench(store: ObjectStore, host: Abs
     createdIds.push(ifaceId);
 
     const analogyId = slugifyTheoryId("analogy", r.commonInterface.id, hash({ reportHash, maps: r.instantiationMaps }));
-    await putTheoryEntry(store, host, TheoryEntrySchema.parse({
+    await addTheoryCandidate(store, host, TheoryEntrySchema.parse({
         version: 1,
         id: analogyId,
         kind: "analogy",
@@ -567,7 +569,7 @@ export async function recordUnificationInWorkbench(store: ObjectStore, host: Abs
 
     for (const obs of r.obstructions) {
         const obsId = slugifyTheoryId("obs", obs.id, hash({ reportHash, obs }));
-        await putTheoryEntry(store, host, TheoryEntrySchema.parse({
+        await addTheoryCandidate(store, host, TheoryEntrySchema.parse({
             version: 1,
             id: obsId,
             kind: "obstruction",

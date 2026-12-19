@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, formatZodError, serious, type ResearchState, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
+import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, formatZodError, serious, type ResearchState, type Objection, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
 import { validatePlan, emptyProgress, frontier, reviseGraph } from "./graph.ts";
 import { StageRunner } from "./tree.ts";
 import { throwIfAborted } from "./inference.ts";
@@ -15,8 +15,43 @@ export function newResearch(problem: string, assumptions: string[] = [], config:
 function sameAssumptions(actual: string[], expected: string[]): boolean {
     return JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
 }
+/** Collect every objection currently attached across strategy, gate, sections (including pending human objections), and global verification. */
+export function collectAllObjections(state: ResearchState): { location: string; objection: Objection }[] {
+    const out: { location: string; objection: Objection }[] = [];
+    const seen = new Set<string>();
+    const push = (location: string, objection: Objection) => {
+        const key = `${location}:${objection.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({ location, objection });
+    };
+    for (const o of state.strategy?.objections ?? [])
+        push("strategy", o);
+    for (const o of state.gate?.objections ?? [])
+        push("gate", o);
+    for (const [id, p] of Object.entries(state.sections)) {
+        for (const o of p.pendingObjections ?? [])
+            push(`section:${id}`, o);
+        for (const o of p.candidate?.objections ?? [])
+            push(`section:${id}`, o);
+    }
+    for (const o of state.pendingReviewObjections ?? [])
+        push("verify", o);
+    for (const o of state.verification?.objections ?? [])
+        push("verify", o);
+    return out;
+}
+
+export function routeObligations(state: ResearchState) {
+    return (["strategy", "gate"] as const).flatMap(source =>
+        (state[source]?.value.obligations ?? []).map(obligation => ({ ...obligation, source })));
+}
 export function obligationIds(state: ResearchState): string[] {
-    return [...new Set([...(state.strategy?.value.obligations ?? []), ...(state.gate?.value.obligations ?? [])].map(o => o.id))];
+    return [...new Set(routeObligations(state).map(o => o.id))];
+}
+export function nextPlanPhase(state: ResearchState): "verify" | "solve" {
+    if (!state.plan?.sections.length) throw new Error("No proof plan");
+    return state.plan.sections.every(s => state.sections[s.id]?.status === "accepted") ? "verify" : "solve";
 }
 export function draft(state: ResearchState): string {
     if (!state.plan)
@@ -25,12 +60,12 @@ export function draft(state: ResearchState): string {
 }
 export function archive(state: ResearchState): void {
     if (state.strategy || state.plan)
-        state.archives.push({ round: state.round, problem: state.problem, draft: draft(state), strategy: structuredClone(state.strategy), verification: structuredClone(state.verification) });
+        state.archives.push({ round: state.round, problem: state.problem, draft: draft(state), strategy: structuredClone(state.strategy), gate: structuredClone(state.gate), verification: structuredClone(state.verification) });
 }
 export function humanDecision(state: ResearchState, kind: ResearchState["decisions"][number]["kind"], reason: string): void {
     if (!reason.trim())
         throw new Error("A human decision needs a reason");
-    state.decisions.push({ kind, reason, at: new Date().toISOString(), artifactHash: hash({ problem: state.problem, assumptions: state.assumptions, strategy: state.strategy, gate: state.gate, plan: state.plan, verification: state.verification }) });
+    state.decisions.push({ kind, reason, at: new Date().toISOString(), artifactHash: hash({ problem: state.problem, assumptions: state.assumptions, strategy: state.strategy, gate: state.gate, plan: state.plan, sections: state.sections, verification: state.verification, pendingReviewObjections: state.pendingReviewObjections }) });
 }
 /** This function is only exposed by human slash commands, never model tools. */
 export function approve(state: ResearchState, reason: string): void {
@@ -39,10 +74,14 @@ export function approve(state: ResearchState, reason: string): void {
         state.phase = "decompose";
     }
     else if (state.phase === "awaiting-plan") {
+        const next = nextPlanPhase(state);
         humanDecision(state, "plan", reason);
-        state.phase = "solve";
+        state.phase = next;
     }
     else if (state.phase === "awaiting-acceptance") {
+        const open = collectAllObjections(state).filter(({ objection }) => serious([objection]));
+        if (open.length)
+            throw new Error(`Cannot accept with unresolved serious objections (${open.map(o => o.objection.id).join(", ")}). Review /math object list and resolve them or record /math object override <id> <reason>.`);
         humanDecision(state, "accept", reason);
         state.phase = "accepted";
     }
@@ -79,6 +118,7 @@ export function amend(state: ResearchState, problem: string, reason: string): vo
     state.sections = {};
     state.verification = null;
     state.failure = null;
+    delete state.pendingReviewObjections;
     state.round = 0;
     state.revision++;
 }
@@ -135,9 +175,13 @@ export class ProofEngine {
                         break;
                     }
                     const previous = s.archives.at(-1);
-                    const review = s.verification ?? (previous?.problem === s.problem ? previous.verification : null);
-                    const prevStrategyObjs = previous?.problem === s.problem ? (previous.strategy?.objections ?? []) : [];
-                    const inheritedExplore = [...new Map([...(s.strategy?.objections ?? []), ...prevStrategyObjs, ...(review?.objections ?? [])].map(o => [o.id, o])).values()];
+                    // A fresh re-exploration cleared the current route. Never revive objections
+                    // from an older route once a newer one has explicitly resolved them.
+                    const route = !s.strategy && previous?.problem === s.problem ? previous : s;
+                    const inheritedExplore = [...new Map([
+                        ...(route.strategy?.objections ?? []), ...(route.gate?.objections ?? []),
+                        ...(route.verification?.objections ?? []), ...(s.pendingReviewObjections ?? []),
+                    ].map(o => [o.id, o])).values()];
                     s.strategy = await this.runner.run("explore", PROMPTS.explore, this.context(), StrategySchema, { inheritedObjections: inheritedExplore, validate: value => {
                             if (value.target !== s.problem)
                                 throw new Error(`Strategy changed the target: expected exactly ${JSON.stringify(s.problem)}, got ${JSON.stringify(value.target)}`);
@@ -147,6 +191,7 @@ export class ProofEngine {
                                 throw new Error("Duplicate obligations");
                         } });
                     // Only completed explorations consume a round: a failed or invalid exploration must not eat the round budget.
+                    delete s.pendingReviewObjections;
                     s.round++;
                     s.gate = null;
                     s.plan = null;
@@ -192,16 +237,17 @@ export class ProofEngine {
                         s.failure = `Local retry limit: ${exhausted.join(", ")}`;
                         break;
                     }
+                    this.runner.checkBudget("section"); // Check before spending a local attempt.
                     const result = await Promise.allSettled(eligible.map(async (id) => {
                         const task = s.plan!.sections.find(t => t.id === id)!;
                         const progress = s.sections[id]!;
                         progress.attempts++;
                         if (progress.candidate)
                             progress.previous.push(progress.candidate);
-                        const inheritedMap = new Map<string, typeof s.knowledge extends never ? never : NonNullable<typeof progress.pendingObjections>[number]>();
+                        const inheritedMap = new Map<string, Objection>();
                         for (const o of [
-                            ...(progress.pendingObjections ?? []),
                             ...(progress.candidate?.objections ?? progress.previous.at(-1)?.objections ?? []),
+                            ...(progress.pendingObjections ?? []),
                             ...(s.verification?.objections.filter(o => o.sections.includes(id)) ?? []),
                         ])
                             inheritedMap.set(o.id, o);
@@ -247,8 +293,9 @@ export class ProofEngine {
                         } },
                         intrinsicIssues: value => value.defects,
                         preserveAllObjections: true,
-                        inheritedObjections: s.verification?.objections ?? [],
+                        inheritedObjections: s.verification?.objections ?? s.pendingReviewObjections ?? [],
                     });
+                    delete s.pendingReviewObjections;
                     const v = s.verification.value;
                     const central = v.defects.some(d => ["target", "strategy"].includes(d.scope) && d.severity !== "minor") || s.verification.objections.some(o => ["target", "strategy"].includes(o.scope) && o.severity !== "minor" && o.humanDisposition?.kind !== "override");
                     const clean = v.verdict === "accept" && !v.defects.some(d => d.severity !== "minor") && !serious(s.verification.objections);

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { Broker, seededRandom, sample, settleAll } from "./inference.ts";
-import { ReviewSchema, ResolutionSchema, type Bundle, type Objection, type Review, type Config, type IssueSchema } from "./schema.ts";
+import { Broker, BudgetError, seededRandom, sample, settleAll } from "./inference.ts";
+import { generationFor, ReviewSchema, ResolutionSchema, type Bundle, type Objection, type Review, type Config, type IssueSchema } from "./schema.ts";
 const PERSPECTIVES = ["constructive proof", "extremal and boundary cases", "alternative representation", "reduction to known results", "algebraic or invariant approach", "counterexample and minimal hypotheses"];
 const ATTACK = "Independently attack the supplied artifact. Check target mismatch, hidden hypotheses, circular reasoning, undeclared dependencies, citations, boundary cases and unexecuted computational claims. Do not repair it. Every serious objection needs a concrete claim and reason. Review all inherited objections. Resolve one only with a specific mathematical argument or an explicit explanation that the revised artifact no longer uses the attacked claim. Never resolve by vote or agreement. Return section IDs for cross-section defects. An empty objection list is not certification.";
 export interface TreeOptions<T> {
@@ -10,13 +10,30 @@ export interface TreeOptions<T> {
     preserveAllObjections?: boolean;
     inheritedObjections?: Objection[];
 }
+/** Minimum for a single tree, excluding retries, curation and other trees in the invocation. */
+export function stageBudget(stage: string, config: Config, tree = config) {
+    const leaves = tree.widths[0]!;
+    const nodes = tree.widths.reduce((a, b) => a + b, 0);
+    const cap = (role: string) => generationFor(config, `${stage}/${role}`).maxOutputTokens ?? config.maxOutputTokens;
+    const calls = nodes * (1 + tree.reviewers);
+    const tokens = leaves * cap("generate") + (nodes - leaves) * cap("synthesize") + nodes * tree.reviewers * cap("critic");
+    const error = calls > config.maxCalls || tokens > config.maxReservedOutputTokens
+        ? `requires at least ${calls} calls and ${tokens} reserved output tokens. Limits are ${config.maxCalls} calls and ${config.maxReservedOutputTokens} tokens. Try /math profile single or review the configured limits.`
+        : null;
+    return { calls, tokens, error };
+}
 export class StageRunner {
     private serial = 0;
     private runId = randomUUID();
     private random: () => number;
     readonly artifacts: Bundle<unknown>[] = [];
     constructor(readonly broker: Broker, readonly config: Config = broker.config, readonly onArtifact: (artifact: Bundle<unknown>) => Promise<void> = async () => { }) { this.random = seededRandom(config.seed); }
+    checkBudget(stage: string) {
+        const { error } = stageBudget(stage, this.broker.config, this.config);
+        if (error) throw new BudgetError(`Stage ${stage} ${error}`);
+    }
     async run<T>(stage: string, instruction: string, input: unknown, schema: z.ZodType<T>, options: TreeOptions<T> = {}): Promise<Bundle<T>> {
+        this.checkBudget(stage);
         const stageId = `s-${this.runId}-${++this.serial}`;
         const targetObjections = new Map<string, Objection>();
         const merge = (groups: readonly (readonly Objection[])[]) => [...new Map(groups.flat().map(o => [o.id, o])).values()];

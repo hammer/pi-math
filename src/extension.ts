@@ -12,13 +12,13 @@ import { ObjectStore, hash } from "./store.ts";
 import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, humanDecision } from "./proof.ts";
 import { ConfigSchema, formatZodError, KnowledgeSchema, maxActiveTheoryFor, resolveIdPrefix } from "./schema.ts";
 import { DiscoveryEngine, newDiscovery, parseDataset, assess, checkedFeedback, promoteDiscoveryDefinition } from "./discovery.ts";
-import { parseExpr, formatExpr, canonical } from "./expressions.ts";
+import { parseExpr, formatExpr, canonical, expandDefinitions } from "./expressions.ts";
 import { AlgebraProver } from "./certificate.ts";
 import { LeanProver } from "./lean.ts";
 import { ModelPolicy, HeuristicPolicy } from "./policies.ts";
 import { emptyWorkbench, parseWorkbench, restoreWorkbench, SettingsSchema, WORKBENCH_TYPE_V2, isWorkbenchEntry, type Workbench } from "./workbench.ts";
-import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry, formatTheoryList, loadActiveTheory, loadAllTheory, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, recordTheoryReuse, resolveTheoryId, syncDiscoveryDefinitions, TheoryEntrySchema, unpinTheoryEntry } from "./theory.ts";
-import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, parseLockedEditFile, readProjectText, steerSection, togglePinSection } from "./coauthor.ts";
+import { compactTheoryEntry, deprecateTheoryEntry, emptyReuse, formatTheoryEntry, formatTheoryList, loadActiveTheory, loadAllTheory, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, addTheoryCandidate, recordTheoryReuse, resolveTheoryId, syncDiscoveryDefinitions, TheoryEntrySchema, unpinTheoryEntry } from "./theory.ts";
+import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, parseEditArgs, parseLockedEditFile, readProjectText, steerSection, togglePinSection } from "./coauthor.ts";
 import { alignNode, extractReviewCone, formatReviewCone } from "./audit.ts";
 import { formatGeneralizationSummary, formatRefactorSummary, formatUnificationSummary, generalizeProof, recordGeneralizationInWorkbench, recordRefactorInWorkbench, recordUnificationInWorkbench, refactorProof, resolveUnificationTargets, unifyArtifacts } from "./abstract.ts";
 import { summary, formatShow, exportWorkbench } from "./export.ts";
@@ -27,6 +27,7 @@ import { setupPreset, setupMessage, doctor, doctorMessage, probe, PROBE_NOTICE }
 const HELP = `Pi Math commands:
 
 Setup & diagnostics:
+  /math example — run a separate offline Euler search and export its certificates
   /math setup [preset|current-model] [--apply] — choose hosted, local, or active Pi model; preview before applying
   /math doctor [--probe] [--json] — check settings; optional two-request synthetic test
 
@@ -40,7 +41,7 @@ Proof loop:
   /math reexplore <reason> | amend <new target> | retry <reason>
 
 Co-authoring, objections & audit:
-  /math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [--force-rebase] [<text>] — co-author or steer
+  /math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [--force-rebase <reason>] [<text>] — co-author or steer
   /math object <list|add|respond|override> ... — non-destructive objection ledger (supports unique ID prefixes)
   /math audit [cone [id]|align <id> <reason>|dispute <id> <reason>] — semantic review cone & alignment
 
@@ -136,8 +137,8 @@ export default function mathExtension(pi: ExtensionAPI): void {
                 loading = null;
         }
     }
-    async function save(ctx: ExtensionContext, expectedEpoch = epoch): Promise<void> {
-        const snapshot = structuredClone(w), destination = store;
+    async function save(ctx: ExtensionContext, staged?: Workbench): Promise<void> {
+        const snapshot = structuredClone(staged ?? w), destination = store, expectedEpoch = epoch;
         const pending = saveTail.then(async () => {
             if (expectedEpoch !== epoch || !destination)
                 throw new Error("Research session changed; refusing a stale write");
@@ -146,6 +147,8 @@ export default function mathExtension(pi: ExtensionAPI): void {
             if (expectedEpoch !== epoch)
                 throw new Error("Research session changed during checkpoint");
             pi.appendEntry(WORKBENCH_TYPE_V2, { version: 2, hash: key });
+            // Publish a staged command only once its validated checkpoint is on this branch.
+            if (staged) w = snapshot;
             lastCheckpoint = join(destination.root, "objects", `${key}.json`);
             const sm = ctx.sessionManager as { getSessionId?: () => string; getSessionFile?: () => string | undefined };
             const sessionId = sm.getSessionId?.() ?? "session";
@@ -230,6 +233,35 @@ export default function mathExtension(pi: ExtensionAPI): void {
         finally {
             ctx.ui.notify(`Research used ${calls.usage.calls} model calls; reported cost $${calls.usage.reportedCost.toFixed(4)}`, "info");
         }
+    }
+    const writeExport = (path: string, text: string) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 }));
+    async function example(signal: AbortSignal) {
+        const demo = emptyWorkbench();
+        demo.settings.discoveryPolicy = "symbolic";
+        const data = JSON.parse(await readFile(new URL("../examples/euler-data.json", import.meta.url), "utf8"));
+        const d = newDiscovery(data, demo.settings.discoveryRounds);
+        demo.discovery = d;
+        const engine = new DiscoveryEngine(d, new HeuristicPolicy(), new AlgebraProver(), signal);
+        while (d.status === "active") await engine.step();
+        const dir = await exportWorkbench(store!, demo, writeExport);
+        show([
+            "Offline Euler search. Your current proof, discovery and settings are unchanged.",
+            "Given " + d.dataset.premises.map(formatExpr).join(" and ") + ".",
+            ...d.rounds.map(r => {
+                const counterexamples = r.evidence.counterexamples;
+                let note: string = r.proof.outcome;
+                if (counterexamples.length)
+                    note = "Counterexamples include " + counterexamples.slice(0, 3).join(", ");
+                else if (r.evidence.reasons.includes("irrelevant-antecedent"))
+                    note += ", but the conclusion already follows without the condition. Search continues.";
+                else if (!r.evidence.nondegenerate)
+                    note += " and filtered out (" + r.evidence.reasons.join(", ") + ")";
+                return `Round ${r.index + 1} • ${formatExpr(r.conjecture)} — ${note}`;
+            }),
+            "A certificate checks the algebra under the supplied premises. An implication also assumes its left side.",
+            `Read the steps in ${join(dir, "research.md")}`,
+            ...d.rounds.filter(r => r.proof.certificate).map(r => `Round ${r.index + 1} certificate • ${join(dir, "certificate-round-" + (r.index + 1) + ".json")}`),
+        ].join("\n"));
     }
     function prover() { return w.settings.lean ? new LeanProver(resolve(store!.cwd, w.settings.lean.project), w.settings.lean.timeoutMs) : new AlgebraProver(); }
     async function discover(ctx: ExtensionContext, signal: AbortSignal, all: boolean) {
@@ -449,6 +481,10 @@ export default function mathExtension(pi: ExtensionAPI): void {
                 }
                 await exclusive(ctx, async (signal) => {
                     switch (command) {
+                        case "example":
+                            if (rest) throw new Error("Use /math example with no arguments");
+                            await example(signal);
+                            return;
                         case "setup": {
                             const parentModel = selectedParentModel(ctx);
                             const parentLabel = parentModel ? `${parentModel.provider}/${parentModel.id}` : null;
@@ -597,54 +633,40 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                 return;
                             }
                             if (sub === "plan") {
-                                const fileIdx = argsRest.indexOf("--file");
-                                if (fileIdx < 0 || !argsRest[fileIdx + 1])
-                                    throw new Error("Use /math edit plan --file <JSON path> [--force-rebase] [reason] (export a template with /math show plan --json)");
-                                const pathArg = argsRest[fileIdx + 1]!;
-                                const forceRebase = argsRest.includes("--force-rebase");
-                                const reason = argsRest.filter((_, i) => i !== fileIdx && i !== fileIdx + 1 && argsRest[i] !== "--force-rebase").join(" ").trim() || "Human edited proof plan";
-                                const parsed = parseLockedEditFile(await readProjectText(ctx.cwd, pathArg));
+                                const { filePath, text, forceRebase } = parseEditArgs(args.trim().replace(/^edit\s+plan\b/, ""), "plan");
+                                if (!filePath)
+                                    throw new Error("Use /math edit plan --file @plan.json [--force-rebase <reason>] (export with /math show plan --json)");
+                                const reason = forceRebase ? "Forced rebase. " + text : text || "Human edited proof plan";
+                                const parsed = parseLockedEditFile(await readProjectText(ctx.cwd, filePath));
                                 if (!parsed.plan)
                                     throw new Error("Plan edit file must contain a top-level 'plan' object (use /math show plan --json for a template)");
                                 const res = editPlan(w.proof, parsed.plan, reason, { expectedBaseHash: parsed.baseArtifactHash, forceRebase, problem: parsed.problem, assumptions: parsed.assumptions });
                                 await save(ctx);
-                                const gateNote = res.approvedFromGate ? " (approved from awaiting-plan; phase is now solve)" : "";
-                                show(`Updated proof plan${gateNote}. Invalidated: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}; pending: ${res.pending.join(", ") || "none"}.\n${await summaryWithTheory()}`);
+                                show(`Updated proof plan. Invalidated: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}; pending: ${res.pending.join(", ") || "none"}.\n${await summaryWithTheory()}`);
                                 return;
                             }
                             if (sub === "section") {
-                                const [sectionId, ...restArgs] = argsRest;
+                                const [sectionId] = argsRest;
                                 if (!sectionId)
-                                    throw new Error("Use /math edit section <id> [--file @path] [--pin|--unpin] [--force-rebase] [<text>]");
-                                const wantPin = restArgs.includes("--pin");
-                                const wantUnpin = restArgs.includes("--unpin");
-                                if (wantPin && wantUnpin)
-                                    throw new Error("Cannot combine --pin and --unpin");
-                                const forceRebase = restArgs.includes("--force-rebase");
-                                const fileIdx = restArgs.indexOf("--file");
-                                const filePath = fileIdx >= 0 ? restArgs[fileIdx + 1] : undefined;
-                                if (fileIdx >= 0 && !filePath)
-                                    throw new Error("Supply a file path after --file");
-                                const text = restArgs.filter((tok, i) => tok !== "--pin" && tok !== "--unpin" && tok !== "--force-rebase" && i !== fileIdx && i !== fileIdx + 1).join(" ").trim();
+                                    throw new Error("Use /math edit section <id> [--file @path] [--pin|--unpin] [--force-rebase <reason>] [<text>]");
+                                const raw = args.trim().replace(/^edit\s+section\s+\S+/, "");
+                                const { filePath, text, wantPin, wantUnpin, forceRebase } = parseEditArgs(raw, "section");
                                 if (!filePath && !text && (wantPin || wantUnpin)) {
                                     togglePinSection(w.proof, sectionId, wantPin, `Human ${wantPin ? "pinned" : "unpinned"} section ${sectionId}`);
                                     await save(ctx);
                                     break;
                                 }
-                                let body = text, claimedResult: string | undefined, expectedBaseHash: string | undefined, problem: string | undefined, assumptions: string[] | undefined;
-                                if (filePath) {
-                                    const parsed = parseLockedEditFile(await readProjectText(ctx.cwd, filePath));
-                                    if (!parsed.section?.body)
-                                        throw new Error("Section edit file contains no section body");
-                                    body = parsed.section.body;
-                                    claimedResult = parsed.section.claimedResult;
-                                    expectedBaseHash = parsed.baseArtifactHash;
-                                    problem = parsed.problem;
-                                    assumptions = parsed.assumptions;
-                                }
+                                const file = filePath ? parseLockedEditFile(await readProjectText(ctx.cwd, filePath)) : undefined;
+                                if (file && !file.section?.body)
+                                    throw new Error("Section edit file contains no section body");
+                                const body = file?.section?.body ?? text;
                                 if (!body)
                                     throw new Error("Provide inline section text or --file <path>");
-                                const res = editSection(w.proof, sectionId, { body, claimedResult, pin: wantUnpin ? false : true }, filePath ? `Edited from ${filePath}` : "Inline human section edit", { expectedBaseHash, forceRebase, problem, assumptions });
+                                const reason = filePath ? [`Edited from ${filePath}`, forceRebase ? "Forced rebase." : "", text].filter(Boolean).join(" ") : "Inline human section edit";
+                                const res = editSection(w.proof, sectionId, { body, claimedResult: file?.section?.claimedResult, pin: !wantUnpin }, reason, {
+                                    expectedBaseHash: file?.baseArtifactHash, forceRebase,
+                                    problem: file?.problem, assumptions: file?.assumptions, targetHash: file?.targetHash,
+                                });
                                 await save(ctx);
                                 show(`Updated section ${sectionId}. Invalidated dependents: ${res.invalidated.join(", ") || "none"}; preserved: ${res.preserved.join(", ") || "none"}.\n${await summaryWithTheory()}`);
                                 return;
@@ -792,11 +814,10 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             checkedFeedback(last.conjecture, last.premises, last.proof, defs);
                             if (d.dataset.premises.some(p => canonical(p, defs) === canonical(last.conjecture, defs)))
                                 throw new Error("Already a premise");
-                            d.dataset.premises.push(last.conjecture);
-                            parseDataset(d.dataset);
-                            d.status = "active";
-                            w.humanEvents.push({ action: "promote-premise", reason: rest, at: new Date().toISOString(), artifactHash: hash(last) });
-                            await save(ctx);
+                            const premise = expandDefinitions(last.conjecture, defs);
+                            const dataset = parseDataset({ ...d.dataset, premises: [...d.dataset.premises, premise] });
+                            const event = { action: "promote-premise", reason: rest, at: new Date().toISOString(), artifactHash: hash(last) };
+                            await save(ctx, { ...w, discovery: { ...d, dataset, status: "active" }, humanEvents: [...w.humanEvents, event] });
                             break;
                         }
                         case "theory": {
@@ -825,16 +846,15 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                     derivedFrom: [],
                                     dependsOn: [],
                                     caveats: [],
+                                    ...raw,
                                     reuse: emptyReuse(),
                                     createdAt: now,
                                     updatedAt: now,
-                                    ...raw,
                                 });
-                                if (entry.status !== "candidate")
-                                    throw new Error("Imported theory entries must start as candidate; use /math theory promote to activate");
-                                const key = await putTheoryEntry(store!, w, entry);
-                                w.humanEvents.push({ action: "add-theory", reason: `Added candidate ${entry.id}`, at: now, artifactHash: key });
-                                await save(ctx);
+                                const staged = { ...w, theory: { ...w.theory }, humanEvents: [...w.humanEvents] };
+                                const key = await addTheoryCandidate(store!, staged, entry);
+                                staged.humanEvents.push({ action: "add-theory", reason: `Added candidate ${entry.id}`, at: now, artifactHash: key });
+                                await save(ctx, staged);
                                 show(formatTheoryEntry(entry, false));
                                 return;
                             }
@@ -961,7 +981,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             if (pieces.some(f => !["--blueprint", "--card"].includes(f)))
                                 throw new Error("Use /math export [--blueprint] [--card]");
                             const wantBlueprint = pieces.includes("--blueprint"), wantCard = pieces.includes("--card");
-                            const dir = await exportWorkbench(store!, w, async (path, text) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 })), { blueprint: wantBlueprint, card: wantCard });
+                            const dir = await exportWorkbench(store!, w, writeExport, { blueprint: wantBlueprint, card: wantCard });
                             const highlights = [
                                 ...(wantBlueprint ? [join(dir, "blueprint.md")] : []),
                                 ...(wantCard ? [join(dir, "collaboration-card.md")] : []),

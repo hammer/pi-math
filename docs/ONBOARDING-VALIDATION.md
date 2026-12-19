@@ -2,6 +2,8 @@
 
 Date: **2026-09-19**. Scope: software and documentation implementing [issue #9](https://github.com/hammer/pi-math/issues/9), following its posted research plan and adversarial review.
 
+> This dated record preserves the original run. For the later discovery results, see the [current verification guide](VERIFY.md#reproducible-ablation) and [experiment summaries](REPLICATION.md).
+
 ## Executed locally
 
 Environment: Linux x64, Node **24.19.0**, Pi coding-agent/pi-ai **0.85.1** from the lockfile. The normal suite requires no API key, GPU, model weights, or Lean installation.

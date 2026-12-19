@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,18 +11,20 @@ import { discoverAndLoadExtensions, ModelRegistry, ModelRuntime, type ExtensionC
 import { PiWorker, selectedParentModel } from "../src/adapter.ts";
 import { alignNode, buildCollaborationCard, extractReviewCone, formatReviewCone, renderBlueprint, renderCollaborationCardMarkdown } from "../src/audit.ts";
 import { addHumanObjection, collectAllObjections, disposeObjection, editPlan, editSection, sectionBaseHash, steerSection } from "../src/coauthor.ts";
-import { formatShow, latex, markdown, summary } from "../src/export.ts";
-import { formatExpr, n, op, v } from "../src/expressions.ts";
+import { exportWorkbench, formatShow, latex, markdown, summary } from "../src/export.ts";
+import { defRef, formatExpr, n, op, v } from "../src/expressions.ts";
+import { AlgebraProver } from "../src/certificate.ts";
+import { DiscoveryEngine, newDiscovery, promoteDiscoveryDefinition } from "../src/discovery.ts";
 import { emptyProgress } from "../src/graph.ts";
 import { Broker, type Worker } from "../src/inference.ts";
 import { doctor, doctorMessage } from "../src/onboarding.ts";
-import { presetMenu } from "../src/presets.ts";
-import { amend, newResearch, ProofEngine, reexplore } from "../src/proof.ts";
+import { getPreset, presetMenu } from "../src/presets.ts";
+import { amend, approve, humanDecision, newResearch, ProofEngine, reexplore } from "../src/proof.ts";
 import { ConfigSchema, formatZodError, PlanSchema, resolveIdPrefix, SectionSchema, type Bundle, type ResearchState, type Section } from "../src/schema.ts";
 import { ObjectStore, type BranchEntry } from "../src/store.ts";
 import { emptyReuse, loadTheoryEntry, pinTheoryEntry, promoteTheoryEntry, putTheoryEntry, slugifyTheoryId, TheoryEntrySchema, unpinTheoryEntry } from "../src/theory.ts";
 import { StageRunner } from "../src/tree.ts";
-import { emptyWorkbench } from "../src/workbench.ts";
+import { emptyWorkbench, restoreWorkbench } from "../src/workbench.ts";
 
 const diamond = PlanSchema.parse({
     title: "Diamond",
@@ -65,7 +69,11 @@ async function extHarness() {
     assert.deepEqual(loaded.errors, []);
     let branch: BranchEntry[] = [];
     const messages: string[] = [], notifications: { message: string; type?: string }[] = [], statuses: string[] = [];
-    loaded.runtime.appendEntry = (customType, data) => { branch.push({ type: "custom", customType, data }); };
+    let rejectAppend = false;
+    loaded.runtime.appendEntry = (customType, data) => {
+        if (rejectAppend) throw new Error("Simulated checkpoint failure");
+        branch.push({ type: "custom", customType, data });
+    };
     loaded.runtime.sendMessage = message => { messages.push(String(message.content)); };
     const ctx = {
         cwd, mode: "print", hasUI: false, model: undefined, scopedModels: [], signal: undefined,
@@ -88,6 +96,7 @@ async function extHarness() {
     return {
         cwd, ctx, messages, notifications, statuses, emit,
         getBranch: () => structuredClone(branch),
+        rejectAppend: (reject: boolean) => { rejectAppend = reject; },
         setBranch: (b: BranchEntry[]) => { branch = b; },
         command: (args: string) => extension.commands.get("math")!.handler(args, ctx),
         cleanup: () => rm(cwd, { recursive: true, force: true }),
@@ -332,8 +341,16 @@ test("precedence-aware formatExpr, concise Zod formatting, formatShow, and clean
         },
         objections: [], reviews: [], parents: [],
     };
+    p.gate = { id: "g", objections: [], reviews: [], parents: [], value: {
+        decision: "with-obligations", stableArchitecture: true, reason: "Check the index",
+        obligations: [{ id: "index", statement: "Justify the j-th term", path: "expand the sum", severity: "minor" }],
+    } };
     w.proof = p;
     const statusText = summary(w);
+    for (const view of [statusText, formatShow(w, "route"), markdown(w)]) {
+        assert.match(view, /ob-1: Check antipodal .*source: strategy/);
+        assert.match(view, /index: Justify the j-th term .*source: gate, path: expand the sum/);
+    }
     assert.match(statusText, /Bottleneck: Antipodal feet/);
     assert.match(statusText, /Gateway test: Check angles/);
     assert.match(statusText, /ob-1: Check antipodal/);
@@ -549,6 +566,17 @@ test("disputed review-cone nodes surface counts, block /math accept, and promote
 
         // Re-aligning resolves the dispute and allows acceptance.
         await h.command("audit align target Resolved degenerate case");
+        await h.command("audit dispute body.a Check indexing");
+        await h.command("audit cone");
+        assert.match(h.messages.at(-1)!, /Disputed: 1/);
+        const disputed = await restoreWorkbench(store, h.getBranch());
+        const cone = extractReviewCone(disputed, [promoted.entry]);
+        assert.equal(buildCollaborationCard(disputed, [promoted.entry], cone).evidenceLedger.reviewConeDisputed, 1);
+        await h.command("accept Still disputed");
+        assert.match(h.notifications.at(-1)!.message, /explicitly disputed.*body\.a/);
+        disputed.proof!.sections.a!.candidate!.value.body = "Changed proof";
+        assert.equal(extractReviewCone(disputed, [promoted.entry]).disputedCount, 0);
+        await h.command("audit align body.a The index starts at one");
         await h.command("accept Verified after resolving dispute");
         assert.match(h.messages.at(-1)!, /Phase: accepted/);
 
@@ -559,6 +587,75 @@ test("disputed review-cone nodes surface counts, block /math accept, and promote
     finally {
         await h.cleanup();
     }
+});
+
+test("edit commands preserve mathematical text, file locks and the plan gate through a handwritten proof", async () => {
+    const h = await extHarness();
+    try {
+        const store = new ObjectStore(h.cwd), w = emptyWorkbench();
+        const s = w.proof = diamondState();
+        s.phase = "awaiting-plan";
+        s.verification = null;
+        s.sections = Object.fromEntries(diamond.sections.map(sec => [sec.id, emptyProgress()]));
+        h.setBranch([{ type: "custom", customType: "pi-math/workbench-v2", data: { version: 2, hash: await store.put(w) } }]);
+        await h.emit("session_start");
+        const saved = async () => (await restoreWorkbench(store, h.getBranch())).proof!;
+        const stale = "f".repeat(64);
+        await writeFile(join(h.cwd, "my plan.json"), JSON.stringify({ plan: diamond, baseArtifactHash: stale }));
+        await writeFile(join(h.cwd, "my notes.md"), "<!-- pi-math-base-hash: " + stale + " -->\nProof from file.");
+        for (const command of ['edit plan --file @"my plan.json"', 'edit section a --file @"my notes.md"']) {
+            await h.command(command);
+            assert.match(h.notifications.at(-1)!.message, /Base artifact hash mismatch/);
+            await h.command(command + " --force-rebase");
+            assert.match(h.notifications.at(-1)!.message, /explicit reason/);
+            await h.command(command + " --force-rebase Checked the updated dependencies");
+            assert.match((await saved()).decisions.at(-1)!.reason, /Forced rebase.*Checked the updated dependencies/);
+            assert.equal((await saved()).phase, "awaiting-plan");
+        }
+        assert.equal((await saved()).sections.a!.candidate!.value.body, "Proof from file.");
+        await h.command("edit steer a Check signs");
+        assert.equal((await saved()).phase, "awaiting-plan");
+        for (const [id, body] of Object.entries({ a: "For n=1, the sum is 1=1^2.", b: "Immediate.", c: "-x  + x = 0", d: "Thus \\(k+1\\) suffices." })) {
+            await h.command("edit section " + id + " " + body);
+            assert.equal((await saved()).sections[id]!.candidate!.value.body, body);
+            assert.equal((await saved()).phase, "awaiting-plan");
+        }
+        await h.command("approve Checked all dependencies");
+        assert.equal((await saved()).phase, "verify");
+    } finally { await h.cleanup(); }
+});
+
+test("a forced rebase can update a stale section but cannot cross the target or assumptions in a blueprint", async () => {
+    const h = await extHarness();
+    try {
+        const store = new ObjectStore(h.cwd), source = diamondState();
+        const w = { ...emptyWorkbench(), proof: source };
+        const blueprint = renderBlueprint(w, [], extractReviewCone(w, []));
+        const block = blueprint.split("```markdown\n")[1]!.split("\n```")[0]!;
+        assert.match(block, /pi-math-target-hash/);
+        await writeFile(join(h.cwd, "section.md"), block);
+        for (const change of [{ problem: "Different theorem" }, { assumptions: ["New hypothesis"] }, {}]) {
+            const proof = { ...structuredClone(source), ...change };
+            proof.sections.a!.candidate!.value.body = "Branch edit";
+            const key = await store.put({ ...w, proof });
+            h.setBranch([{ type: "custom", customType: "pi-math/workbench-v2", data: { version: 2, hash: key } }]);
+            await h.emit("session_start");
+            await h.command("edit section a --file @section.md --force-rebase Checked current dependencies");
+            if (Object.keys(change).length) {
+                assert.match(h.notifications.at(-1)!.message, /different target or assumptions/);
+                assert.equal(h.getBranch().length, 1);
+            } else {
+                assert.equal((await restoreWorkbench(store, h.getBranch())).proof!.sections.a!.candidate!.value.body, "Proof of A.");
+            }
+        }
+    } finally { await h.cleanup(); }
+});
+
+test("a decision hash changes when only a section body changes", () => {
+    const first = diamondState(), second = structuredClone(first);
+    second.sections.a!.candidate!.value.body = "Another proof";
+    for (const state of [first, second]) humanDecision(state, "edit", "Read this");
+    assert.notEqual(first.decisions[0]!.artifactHash, second.decisions[0]!.artifactHash);
 });
 
 test("steerSection auto-unblocks failed/blocked section, editPlan separates pending vs invalidated, and show plan --json works", () => {
@@ -574,7 +671,8 @@ test("steerSection auto-unblocks failed/blocked section, editPlan separates pend
     assert.match(bp, /## Plan Co-Editing JSON Template/);
 
     const edited = editPlan(s, nextPlan, "Tighten D");
-    assert.equal(edited.approvedFromGate, true);
+    assert.equal(s.phase, "awaiting-plan");
+    approve(s, "I reviewed the revised plan");
     assert.deepEqual(edited.invalidated, []);
     assert.deepEqual(edited.pending.sort(), ["a", "b", "c", "d"]);
     assert.equal(s.phase, "solve");
@@ -595,18 +693,127 @@ test("steerSection auto-unblocks failed/blocked section, editPlan separates pend
     assert.equal(s.sections.b!.status, "pending");
 });
 
+async function gapWorkbench() {
+    const w = emptyWorkbench();
+    const d = w.discovery = newDiscovery({
+        description: "Two sums", features: ["a", "b", "c"],
+        rows: [1, 2, 3, 4].map(b => ({ id: "row" + b, values: { a: 10 - b, b, c: 7 - b } })),
+        premises: [op("eq", op("add", v("a"), v("b")), n(10)), op("eq", op("add", v("b"), v("c")), n(7))],
+        patches: [{ id: "all", weights: [1, 1, 1, 1] }],
+    });
+    promoteDiscoveryDefinition(d, "gap", op("sub", v("a"), v("c")));
+    await new DiscoveryEngine(d, {
+        control: async i => i.previous,
+        features: async () => ({ atoms: [{ expression: op("eq", defRef("gap"), n(3)), description: "Subtract the equations" }], definitions: [] }),
+        scaffold: async i => ({ expression: { kind: "atom", id: i.atoms[0]!.id }, reason: "Cancel b" }),
+        skeptic: async () => ({ updates: [], reason: "All rows visible" }),
+    }, new AlgebraProver()).step();
+    assert.equal(d.rounds[0]!.proof.outcome, "certified");
+    return w;
+}
+
+const verifyFile = (path: string) => promisify(execFile)(process.execPath, ["--import", "tsx", "examples/verify-certificate.ts", path]);
+
+test("/math example runs the bundled search without replacing settings, saved work or the live proof", async () => {
+    const h = await extHarness();
+    try {
+        const w = await gapWorkbench(), store = new ObjectStore(h.cwd);
+        w.proof = diamondState();
+        w.settings = structuredClone(getPreset("local-ollama").settings);
+        w.settings.lean = { project: "missing", timeoutMs: 500 };
+        await store.saveDefaultSettings(w.settings);
+        h.setBranch([{ type: "custom", customType: "pi-math/workbench-v2", data: { version: 2, hash: await store.put(w) } }]);
+        const before = h.getBranch();
+        await h.command("example");
+        const output = h.messages.at(-1)!;
+        assert.match(output, /Round 1 .*Counterexamples.*torus/);
+        assert.match(output, /Round 2 .*certified.*without the condition/);
+        assert.match(output, /Round 3 .*certified/);
+        const path = output.split("• ").at(-1)!;
+        assert.match(path, /certificate-round-3.json$/);
+        assert.match((await verifyFile(path)).stdout, /Certificate verified/);
+        assert.deepEqual(h.getBranch(), before);
+        assert.deepEqual(await store.loadDefaultSettings(), w.settings);
+        await h.command("status");
+        assert.match(h.messages.at(-1)!, /Phase: awaiting-acceptance/);
+        assert.match(h.messages.at(-1)!, /gap = 3/);
+    } finally { await h.cleanup(); }
+});
+
+test("exported certificates preserve round premises and definitions and reject tampering in the standalone verifier", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-math-round-"));
+    try {
+        const w = await gapWorkbench(), d = w.discovery!;
+        d.dataset.premises.push(op("eq", op("sub", v("a"), v("c")), n(3)));
+        promoteDiscoveryDefinition(d, "unrelated", op("add", v("a"), v("b")));
+        const dir = await exportWorkbench(new ObjectStore(cwd), w);
+        const path = join(dir, "certificate-round-1.json");
+        const record = JSON.parse(await readFile(path, "utf8"));
+        assert.equal(record.premises.length, 2);
+        assert.deepEqual(Object.keys(record.definitions), ["gap"]);
+        assert.match((await verifyFile(path)).stdout, /Certificate verified/);
+        assert.match(await readFile(join(dir, "research.md"), "utf8"), /Round premises: a \+ b = 10; b \+ c = 7/);
+        for (const patch of [{ definitions: { gap: op("add", v("a"), v("c")) } }, { expression: op("eq", defRef("gap"), n(4)) }, { premises: [] }]) {
+            await writeFile(path, JSON.stringify({ ...record, ...patch }));
+            await assert.rejects(verifyFile(path), /Certificate rejected/);
+        }
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("premise promotion expands named definitions atomically and keeps the checked round intact", async () => {
+    const h = await extHarness();
+    try {
+        const w = await gapWorkbench(), store = new ObjectStore(h.cwd);
+        const load = async () => {
+            h.setBranch([{ type: "custom", customType: "pi-math/workbench-v2", data: { version: 2, hash: await store.put(w) } }]);
+            await h.emit("session_start");
+        };
+        await load();
+        h.rejectAppend(true);
+        await h.command("premise Failed write");
+        assert.match(h.notifications.at(-1)!.message, /Simulated checkpoint failure/);
+        h.rejectAppend(false);
+        await h.command("premise Use the checked gap");
+        await h.emit("session_start");
+        const restored = await restoreWorkbench(store, h.getBranch());
+        assert.deepEqual(restored.discovery!.dataset.premises[2], op("eq", op("sub", v("a"), v("c")), n(3)));
+        assert.deepEqual(restored.discovery!.rounds, w.discovery!.rounds);
+        assert.deepEqual(restored.humanEvents.map(e => e.reason), ["Use the checked gap"]);
+        await h.command("premise Again");
+        assert.match(h.notifications.at(-1)!.message, /Already a premise/);
+        await h.command("use-conjecture");
+        const proof = (await restoreWorkbench(store, h.getBranch())).proof!;
+        assert.equal(proof.assumptions.length, 2);
+        assert.match(proof.problem, /gap := a − c.*gap = 3/);
+
+        const premises = w.discovery!.dataset.premises;
+        while (premises.length < 32) premises.push(premises[0]!);
+        await load();
+        const before = h.getBranch();
+        await h.command("premise Would exceed the limit");
+        assert.deepEqual(h.getBranch(), before);
+        await h.command("profile single");
+        assert.match(h.messages.at(-1)!, /Switched inference profile/);
+        const after = await restoreWorkbench(store, h.getBranch());
+        assert.deepEqual(after.discovery, w.discovery);
+        assert.deepEqual(after.humanEvents, w.humanEvents);
+    } finally { await h.cleanup(); }
+});
+
 test("/math premise + /math use-conjecture is never circular, /math config preserves localOnly, and read-only commands avoid exclusive/working", async () => {
     const h = await extHarness();
     try {
-        // Set up localOnly=true & widths=[1] via full config.
-        await writeFile(join(h.cwd, "local-cfg.json"), JSON.stringify({ discoveryPolicy: "model", inference: { widths: [1], localOnly: true } }));
-        await writeFile(join(h.cwd, "partial-symbolic.json"), JSON.stringify({ discoveryPolicy: "symbolic", discoveryRounds: 10 }));
+        const local = getPreset("local-ollama").settings;
+        await writeFile(join(h.cwd, "local-cfg.json"), JSON.stringify(local));
+        await writeFile(join(h.cwd, "symbolic-config.json"), await readFile(new URL("../examples/symbolic-config.json", import.meta.url)));
         const eulerJson = await readFile(new URL("../examples/euler-data.json", import.meta.url), "utf8");
         await writeFile(join(h.cwd, "euler-data.json"), eulerJson);
 
         await h.command("config local-cfg.json");
         // Partial config without "inference" preserves localOnly=true and widths=[1]!
-        await h.command("config partial-symbolic.json");
+        await h.command("config symbolic-config.json");
+        const saved = await new ObjectStore(h.cwd).loadDefaultSettings() as typeof local;
+        assert.deepEqual(saved.inference, local.inference);
         assert.match(h.messages.at(-1)!, /localOnly=true/);
         assert.match(h.messages.at(-1)!, /preserved existing inference settings/);
 
@@ -619,6 +826,12 @@ test("/math premise + /math use-conjecture is never circular, /math config prese
         // Run discovery -> /math premise -> /math use-conjecture: target conjecture must NOT appear in its own Assumptions!
         await h.command("dataset euler-data.json");
         await h.command("discover run");
+        assert.match(h.messages.at(-1)!, /0 direct math_check calls/);
+        assert.match(h.messages.at(-1)!, /3 prover checks/);
+        assert.match(h.messages.at(-1)!, /Round premises:/);
+        await h.command("export");
+        const dir = h.messages.at(-1)!.replace("Research dossier exported to ", "");
+        assert.match((await verifyFile(join(dir, "certificate-round-3.json"))).stdout, /Certificate verified/);
         await h.command("premise Promote certified implication");
         await h.command("use-conjecture");
         const statusAfterUse = h.messages.at(-1)!;
@@ -634,6 +847,8 @@ test("/math premise + /math use-conjecture is never circular, /math config prese
         await h.command("audit cone");
         const addedStatuses = h.statuses.slice(beforeStatuses);
         assert.ok(addedStatuses.every(s => !s.includes("working")), `Read-only command flashed working: ${addedStatuses.join(", ")}`);
+        await h.command("config symbolic-config.json --replace");
+        assert.deepEqual((await restoreWorkbench(new ObjectStore(h.cwd), h.getBranch())).settings.inference, ConfigSchema.parse({}));
 
         // Fresh empty session shows recovery tip in /math status when sessions.json has saved heads.
         h.setBranch([]);

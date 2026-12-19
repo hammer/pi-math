@@ -77,11 +77,11 @@ const summary = modes.map(mode => {
         completedLearningProblem: episodes.filter(r => r.completedLearningProblem).length,
         certifiedNondegenerate: episodes.filter(r => r.certifiedNondegenerate > 0).length };
 });
-const caveat = `Paired deterministic evaluation of pi-math's bounded heuristic policy on generated D0-style integer summaries. It does not train MADDPG, use PySR, execute the paper's incidence matrices, or reproduce its reported percentages/confidence intervals. ${episodeCount} generated datasets are sensitivity trials, not independent learned policies.`;
+const caveat = `The bounded heuristic runs on ${episodeCount} generated D0-style datasets of integer summaries. Each mode sees the same datasets. These trials measure sensitivity to the data. The experiment uses no trained policies, PySR or incidence matrices from the paper.`;
 const report = { version: 1, sourcePaper: "arXiv:2603.04528v2", seeds, rowsPerSurface: 12, roundLimit, conceptMetric: "An arithmetic subexpression proportional to V-E+F (chi) or n1-r2 (b1); completion additionally requires both, exact certification, and nondegeneracy.", caveat, summary, results };
 const out = resolve(values.out);
 await mkdir(out, { recursive: true });
 await writeFile(join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");
-const md = `# Concept-discovery replication attempt\n\n${caveat}\n\n| Mode | Episodes | Noticed χ | Noticed b1 | Certified relation using both | Any certified nondegenerate statement |\n| --- | ---: | ---: | ---: | ---: | ---: |\n${summary.map(r => `| ${r.mode} | ${r.episodes} | ${r.noticedChi} | ${r.noticedB1} | ${r.completedLearningProblem} | ${r.certifiedNondegenerate} |`).join("\n")}\n\nThe JSON report contains every statement, proof outcome, and nondegeneracy reason. A zero is a failed replication under this adaptation, not evidence against the paper.\n`;
+const md = `# Concept-discovery replication attempt\n\n${caveat}\n\n| Mode | Episodes | Noticed χ | Noticed b1 | Certified relation using both | Any certified nondegenerate statement |\n| --- | ---: | ---: | ---: | ---: | ---: |\n${summary.map(r => `| ${r.mode} | ${r.episodes} | ${r.noticedChi} | ${r.noticedB1} | ${r.completedLearningProblem} | ${r.certifiedNondegenerate} |`).join("\n")}\n\nThe JSON report contains every statement, proof outcome, and nondegeneracy reason. Only the column requiring both concepts measures completion of the learning problem. The final column also counts other relations.\n`;
 await writeFile(join(out, "report.md"), md);
 console.log(md);

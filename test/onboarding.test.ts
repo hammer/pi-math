@@ -25,6 +25,11 @@ test("all presets load through published Pi and keep old settings/checkpoints re
             if (preset.where === "hosted") await runtime.setRuntimeApiKey(preset.model.provider, "fixture-placeholder");
             const report = doctor(ctx, preset.settings.inference);
             assert.equal(report.ok, true, JSON.stringify(report.checks));
+            if (preset.id === "local-ollama") {
+                const paper = doctor(ctx, { ...preset.settings.inference, widths: [16, 8, 5, 1] });
+                assert.equal(paper.ok, false);
+                assert.match(doctorMessage(paper), /60 calls and 245760 reserved output tokens.*32 calls.*profile single/);
+            }
             assert.ok(report.workers.every(w => w.model === `${preset.model.provider}/${preset.model.id}`));
             assert.doesNotMatch(doctorMessage(report), /fixture-placeholder|local-placeholder/);
         }

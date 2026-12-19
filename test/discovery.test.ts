@@ -114,12 +114,22 @@ test("proof-feedback ablation hides proof outcomes from policies but retains aud
     const s = newDiscovery(await data(), 2);
     s.ablations.proofFeedback = false;
     const baseline = new HeuristicPolicy();
-    let seen = 0;
-    const p: Policy = { ...baseline, control: async (i) => { assert.equal(i.feedback, null); seen++; return i.previous; }, features: async () => ({ atoms: [{ expression: naiveEuler, description: "fixture" }], definitions: [] }), scaffold: async (i) => ({ expression: { kind: "atom", id: i.atoms[0]!.id }, reason: "fixture" }), skeptic: i => baseline.skeptic(i) };
+    const seen = new Set<string>();
+    const inspect = (role: string, i: Pick<Parameters<Policy["control"]>[0], "feedback" | "history">) => {
+        assert.equal(i.feedback, null);
+        assert.deepEqual(i.history, s.rounds.map(r => ({ conjecture: r.conjecture, feedback: null })));
+        if (i.history.length) seen.add(role);
+    };
+    const p: Policy = {
+        control: async i => { inspect("control", i); return i.previous; },
+        features: async i => { inspect("features", i); return { atoms: [{ expression: naiveEuler, description: "fixture" }], definitions: [] }; },
+        scaffold: async i => { inspect("scaffold", i); return { expression: { kind: "atom", id: i.atoms[0]!.id }, reason: "fixture" }; },
+        skeptic: i => baseline.skeptic(i),
+    };
     const e = new DiscoveryEngine(s, p, new AlgebraProver());
     await e.step();
     await e.step();
-    assert.equal(seen, 2);
+    assert.deepEqual(seen, new Set(["control", "features", "scaffold"]));
     assert.equal(s.status, "exhausted");
     assert.equal(s.rounds[0]!.proof.rho, 0);
 });

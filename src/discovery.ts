@@ -181,7 +181,7 @@ export interface PolicyFeedback {
 }
 export interface PolicyHistory {
     conjecture: Expr;
-    feedback: PolicyFeedback;
+    feedback: PolicyFeedback | null;
 }
 export interface Policy {
     control(input: {
@@ -362,9 +362,14 @@ export class DiscoveryEngine {
             s.status = "exhausted";
             return s;
         }
-        const last = s.rounds.at(-1);
-        const feedback: PolicyFeedback | null = s.ablations.proofFeedback && last ? { rho: last.proof.rho, outcome: last.proof.outcome, explanation: last.proof.explanation, nondegenerate: last.evidence.nondegenerate, reasons: last.evidence.reasons } : null;
-        const history: PolicyHistory[] = s.rounds.map(round => ({ conjecture: round.conjecture, feedback: { rho: round.proof.rho, outcome: round.proof.outcome, explanation: round.proof.explanation, nondegenerate: round.evidence.nondegenerate, reasons: round.evidence.reasons } }));
+        const history: PolicyHistory[] = s.rounds.map(({ conjecture, proof, evidence }) => ({
+            conjecture,
+            feedback: s.ablations.proofFeedback ? {
+                rho: proof.rho, outcome: proof.outcome, explanation: proof.explanation,
+                nondegenerate: evidence.nondegenerate, reasons: evidence.reasons,
+            } : null,
+        }));
+        const feedback = history.at(-1)?.feedback ?? null;
         const controls = s.ablations.controller ? ControlsSchema.parse(await this.policy.control({ previous: s.controls, feedback, round: s.rounds.length, history })) : s.controls;
         const d = structuredClone(s.dataset);
         if (!s.ablations.dynamicData)

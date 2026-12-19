@@ -90,6 +90,8 @@ test("baseArtifactHash lock rejects cross-branch stale edits and rejects target/
     const parsed = parseLockedEditFile(md);
     assert.equal(parsed.baseArtifactHash, hashA);
     assert.equal(parsed.section!.claimedResult, "Stronger B");
+    assert.throws(() => parseLockedEditFile("<!-- pi-math-base-hash: truncated -->\nProof."), /Invalid or repeated/);
+    assert.throws(() => parseLockedEditFile(md + md), /Invalid or repeated/);
     assert.equal(parsed.section!.body, "Let $G$ be finite. Then $B$ holds.");
 });
 

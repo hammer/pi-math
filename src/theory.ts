@@ -136,6 +136,15 @@ export function validatePromotion(entry: TheoryEntry): void {
         throw new Error(`Cannot promote analogy ${entry.id} without instantiation dictionaries for at least two domains`);
 }
 
+/** New candidates cannot replace a registry entry. Lifecycle updates use putTheoryEntry. */
+export async function addTheoryCandidate(store: ObjectStore, host: TheoryHost, entry: TheoryEntry): Promise<string> {
+    if (Object.hasOwn(host.theory, entry.id))
+        throw new Error(`Theory entry ${entry.id} already exists. Choose a new ID for a separate candidate.`);
+    if (entry.status !== "candidate" || entry.evidenceClass !== "proposed")
+        throw new Error("New theory entries must have candidate status and proposed evidence. Review them with /math theory promote.");
+    return putTheoryEntry(store, host, entry);
+}
+
 export async function putTheoryEntry(store: ObjectStore, host: TheoryHost, entry: TheoryEntry): Promise<string> {
     const parsed = TheoryEntrySchema.parse(entry);
     const key = await store.put(parsed);
@@ -164,7 +173,11 @@ export async function loadAllTheory(store: ObjectStore, host: Pick<TheoryHost, "
 }
 
 export async function loadActiveTheory(store: ObjectStore, host: Pick<TheoryHost, "theory" | "activeTheory">): Promise<TheoryEntry[]> {
-    return Promise.all(host.activeTheory.map(id => loadTheoryEntry(store, host, id)));
+    const entries = await Promise.all(host.activeTheory.map(id => loadTheoryEntry(store, host, id)));
+    for (const entry of entries)
+        if (entry.status !== "active")
+            throw new Error(`Pinned theory entry ${entry.id} has status ${entry.status}. Run /math theory unpin ${entry.id} and review it before continuing.`);
+    return entries;
 }
 
 /** Human-only promotion: upgrades a candidate entry to active background theory. */
@@ -287,7 +300,7 @@ export async function syncDiscoveryDefinitions(store: ObjectStore, host: TheoryH
             createdAt: now,
             updatedAt: now,
         });
-        await putTheoryEntry(store, host, entry);
+        await addTheoryCandidate(store, host, entry);
         created.push(id);
     }
     return created;

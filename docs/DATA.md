@@ -47,6 +47,14 @@ The algebra producer solves for rational coefficients using exact Gaussian elimi
 
 Certificates bind the complete statement and premise arrays by SHA-256, including ordering. Every discovery round retains its premise snapshot so later promotion does not rewrite earlier evidence. A proof that conflicts with a premise-satisfying data row triggers an error. A proved conjecture cannot terminate discovery if it is a known premise, a detected tautology, vacuous on the data, or has no premise witness. These checks are conservative research filters, not a complete formal definition of interestingness or satisfiability.
 
+## Recheck a discovery round
+
+The session total counts direct `math_check` calls. Discovery runs a prover once per completed round and reports that count separately. A certified round can still fail the search filters.
+
+`/math export` writes `certificate-round-N.json` for each algebraically certified round, using one-based round numbers. The file includes `features`, `expression`, `premises`, `certificate` and the `definitions` needed by that expression or its premises. The [standalone verifier](VERIFY.md#verify-an-exported-discovery-round) validates the definition environment and recomputes the algebra with it. The statement and premise hashes cover the expression trees. Check the meanings of the supplied definitions separately.
+
+When `/math premise <reason>` promotes a checked conjecture, named definitions are expanded in the new dataset premise. The original round retains the names and the original assumptions. `/math use-conjecture` uses those original assumptions, so the newly promoted conclusion cannot become its own justification.
+
 ## Euler fixture
 
 Features `V,E,F` describe counts; `r1,n1,r2,n2` give the supplied ranks/nullities. The two background equalities are `r1+n1=E` and `r2+n2=F`. Initially visible rows are sphere examples. The naive statement `V−E+F=2` fits those rows but fails on the torus and two-sphere disjoint union rows. The sphere-plus-torus row happens to have Euler characteristic 2 and is not a counterexample.
