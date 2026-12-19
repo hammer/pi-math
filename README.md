@@ -136,3 +136,7 @@ An optional Lean adapter runs a deterministic translation in a locally configure
 - [Incremental work issues](https://github.com/hammer/pi-math/issues?q=is%3Aissue)
 
 Pi Math adapts ideas from [Stellar Colosseum](https://arxiv.org/abs/2609.15983) and [Discovering mathematical concepts through a multi-agent system](https://arxiv.org/abs/2603.04528). The [paper-to-code map](docs/RESEARCH.md) explains which mechanisms are implemented and the limits of the experiments.
+
+## License
+
+Pi Math is licensed under the [Apache License, Version 2.0](LICENSE).
