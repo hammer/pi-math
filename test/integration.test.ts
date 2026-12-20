@@ -9,7 +9,7 @@ import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import { ConfigSchema } from "../src/schema.ts";
 import { PiWorker } from "../src/adapter.ts";
 import { ObjectStore, type BranchEntry } from "../src/store.ts";
-import { emptyWorkbench, restoreWorkbench, WORKBENCH_TYPE, parseWorkbench } from "../src/workbench.ts";
+import { emptyWorkbench, restoreWorkbench, WORKBENCH_TYPE, WORKBENCH_TYPE_V2, parseWorkbench } from "../src/workbench.ts";
 import { newResearch } from "../src/proof.ts";
 import { newDiscovery, parseDataset, DiscoveryEngine } from "../src/discovery.ts";
 import { HeuristicPolicy } from "../src/policies.ts";
@@ -205,4 +205,60 @@ test("session navigation cancels an uncooperative model and prevents late checkp
         finish?.();
         await h.cleanup();
     }
+});
+
+test("Pi commands persist offline evidence, reviewed previews, discard and human application across restores", async () => {
+    const h = await harness();
+    try {
+        const store = new ObjectStore(h.cwd), w = emptyWorkbench();
+        const p = w.proof = newResearch("Find all integer square roots of 1.");
+        p.phase = "verify";
+        p.plan = { title: "Roots", abstract: "Factor", conclusionId: "roots",
+            sections: [{ id: "roots", title: "Roots", task: p.problem, dependsOn: [], obligations: [] }] };
+        const file = await readFile("examples/proof-search/square-root.json", "utf8");
+        const body = JSON.parse(file).quote;
+        p.sections.roots = { status: "accepted", attempts: 1, failure: null, previous: [],
+            candidate: { id: "bad", parents: [], reviews: [], objections: [],
+                value: { body, claimedResult: "Only one", status: "complete", assumptions: [], usedDependencies: [], gaps: [] } } };
+        h.setBranch([{ type: "custom", customType: WORKBENCH_TYPE_V2, data: { version: 2, hash: await store.put(w) } }]);
+        const saved = () => restoreWorkbench(store, h.getBranch());
+        await writeFile(join(h.cwd, "root test.json"), file);
+        await h.command('challenge roo --file @"root test.json"');
+        assert.match(h.messages.at(-1)!, /"x":-1/);
+        const challenged = await saved();
+        assert.equal(challenged.evidence.length, 1);
+        assert.equal(challenged.audit.length, 0);
+        assert.equal(challenged.proof!.phase, "solve");
+        const id = challenged.proof!.sections.roots!.pendingObjections![0]!.id;
+        await h.command("show section roots");
+        assert.ok(h.messages.at(-1)!.includes(body));
+        const replacement = "Factor (x−1)(x+1)=0. Thus x=1 or x=−1. Both square to 1.";
+        let n = 0;
+        Object.assign(h.ctx, { model: { id: "fixture", provider: "fixture" }, modelRegistry: { async complete() {
+            const result = n++ % 2 === 0
+                ? { body: replacement, claimedResult: "Both", status: "complete", gaps: [], assumptions: [], usedDependencies: [] }
+                : { verdict: "accept", summary: "Both cases", issues: [], resolved: [{ id, reason: "Includes the negative root" }] };
+            return { provider: "fixture", model: "fixture", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(result) }],
+                usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } };
+        } } });
+        await h.command("correct roots Factor the polynomial");
+        assert.match(h.messages.at(-1)!, /Correction preview/);
+        const preview = h.getBranch();
+        assert.equal((await saved()).proof!.sections.roots!.candidate, null);
+        await h.command("correct roots --discard");
+        assert.equal((await saved()).proof!.correction, undefined);
+        h.setBranch(preview);
+        await h.emit("session_start");
+        await h.command("correct roots --show");
+        assert.ok(h.messages.at(-1)!.includes(replacement));
+        await h.command("correct roots --apply");
+        const applied = await saved();
+        assert.equal(applied.artifacts.length, 1);
+        assert.equal(applied.audit.length, 2);
+        assert.equal(applied.proof!.phase, "verify");
+        assert.equal(applied.proof!.sections.roots!.candidate!.value.body, replacement);
+        assert.equal(applied.proof!.correction, undefined);
+        assert.equal(n, 2);
+        assert.deepEqual(h.notifications, []);
+    } finally { await h.cleanup(); }
 });

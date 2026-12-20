@@ -8,6 +8,7 @@ import { z } from "zod";
 import { isLoopback, PiWorker, selectedParentModel } from "./adapter.ts";
 import { Broker } from "./inference.ts";
 import { StageRunner } from "./tree.ts";
+import { applyCorrection, challengeSection, pendingCorrection, proposeCorrection, recordChallenge, showCorrection } from "./correction.ts";
 import { ObjectStore, hash } from "./store.ts";
 import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, canRetrySections, humanDecision } from "./proof.ts";
 import { ConfigSchema, formatZodError, KnowledgeSchema, maxActiveTheoryFor, resolveIdPrefix } from "./schema.ts";
@@ -41,6 +42,9 @@ Proof loop:
   /math reexplore <reason> | amend <new target> | retry <reason>
 
 Co-authoring, objections & audit:
+  /math challenge <id> [--file @example.json] — seek a counterexample or replay one locally
+  /math correct <id> <guidance> — preview a revised lemma and an independent review
+  /math correct <id> --show | --apply | --discard — inspect or decide on the preview
   /math edit <plan|section <id>|steer <id>> [--file @path] [--pin|--unpin] [--force-rebase <reason>] [<text>] — co-author or steer
   /math object <list|add|respond|override> ... — non-destructive objection ledger (supports unique ID prefixes)
   /math audit [cone [id]|align <id> <reason>|dispute <id> <reason>] — semantic review cone & alignment
@@ -577,6 +581,56 @@ export default function mathExtension(pi: ExtensionAPI): void {
                         case "run":
                             await proofWork(ctx, signal, command === "run");
                             break;
+                        case "challenge":
+                        case "correct": {
+                            if (!w.proof?.plan) throw new Error("Start a proof and approve a plan first");
+                            if (!pieces[0]) throw new Error("Supply the section ID from /math show plan");
+                            const raw = args.trim().replace(/^\S+\s+\S+\s*/, "");
+                            const ids = w.proof.plan.sections.map(s => s.id);
+                            if (command === "correct" && w.proof.correction && ["--discard", "--show"].includes(raw))
+                                ids.push(w.proof.correction.section);
+                            const id = resolveIdPrefix([...new Set(ids)], pieces[0], "section");
+                            if (command === "challenge") {
+                                const file = /^--file\s+(@?"[^"]+"|[^\s"]+)$/.exec(raw);
+                                if (raw && !file) throw new Error("Use /math challenge <id> [--file @example.json]");
+                                const calls = file ? null : broker(ctx, signal);
+                                const challenge = await challengeSection(w.proof, id, calls ? { broker: calls } :
+                                    { file: JSON.parse(await readProjectText(ctx.cwd, file![1]!)) });
+                                const staged = structuredClone(w);
+                                const result = recordChallenge(staged.proof!, challenge);
+                                staged.evidence.push(await store!.put(result));
+                                await save(ctx, staged);
+                                const note = "objection" in result
+                                    ? "Major objection " + result.objection.id + ". Review how the example applies with /math object list. " +
+                                        (staged.proof!.sections[id]!.pinned ? "The draft is pinned." : "Reopened " + result.affected.join(", ") + ".")
+                                    : "No proof status changed. A search without a counterexample cannot certify the claim.";
+                                show([result.outcome + " — " + result.detail,
+                                    ...(result.example ? ["Quoted step — " + result.example.quote, "Proposed connection — " + result.example.explanation] : []),
+                                    result.summary, note,
+                                    ...(calls ? [usageMessage("Challenge", calls)] : [])].join("\n"));
+                                return;
+                            }
+                            if (raw === "--show") { show(showCorrection(w.proof, id)); return; }
+                            if (raw === "--discard" || raw === "--apply") {
+                                const staged = structuredClone(w);
+                                pendingCorrection(staged.proof!, id);
+                                if (raw === "--discard") delete staged.proof!.correction;
+                                else applyCorrection(staged.proof!, id);
+                                await save(ctx, staged);
+                                show((raw === "--discard" ? "Discarded preview for " : "Applied correction to ") + id + ".\n" + await summaryWithTheory());
+                                return;
+                            }
+                            if (!raw || raw.startsWith("--")) throw new Error("Use /math correct <id> <guidance> or --show, --apply, --discard");
+                            const calls = broker(ctx, signal);
+                            const proposal = await proposeCorrection(w.proof, id, raw, calls);
+                            // Copy after inference so both audited calls survive on this branch.
+                            const staged = structuredClone(w);
+                            staged.artifacts.push(await store!.put(proposal.candidate));
+                            staged.proof!.correction = proposal;
+                            await save(ctx, staged);
+                            show(showCorrection(w.proof!, id) + "\n" + usageMessage("Correction", calls));
+                            return;
+                        }
                         case "approve":
                             if (!w.proof || !["awaiting-route", "awaiting-plan"].includes(w.proof.phase))
                                 throw new Error("No route or plan awaits approval; final acceptance uses /math accept");

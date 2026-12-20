@@ -107,10 +107,33 @@ export function sectionSchemaFor(assumptions: readonly string[], dependencies: r
             : SectionSchema.shape.usedDependencies.max(0, "Section used an undeclared dependency. Return usedDependencies=[]."),
     });
 }
+export const FeatureName = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
+// The model proposes data, never a program. Integer expressions are parsed with
+// the same bounded, typed interpreter as math_check before any evaluation.
+const Integer = z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
+const Vector = z.array(Integer).min(1).max(16);
+const Points = z.array(Vector).min(2).max(32);
+export const ExampleSchema = z.object({
+    quote: ShortText,
+    explanation: ShortText,
+    test: z.discriminatedUnion("kind", [
+        z.object({
+            kind: z.literal("integer"),
+            domains: z.array(z.object({ name: FeatureName, values: z.array(Integer).min(1).max(64) }).strict()).min(1).max(8),
+            premises: z.array(z.unknown()).max(8), conclusion: z.unknown(),
+        }).strict(),
+        z.object({ kind: z.literal("interior"), points: Points }).strict(),
+        z.object({ kind: z.literal("positive"), points: Points, normal: Vector }).strict(),
+        z.object({ kind: z.literal("tie"), points: Points, weights: z.array(Integer).min(2).max(32),
+            relation: z.array(Integer).min(2).max(32) }).strict(),
+    ]),
+}).strict();
+export type Example = z.infer<typeof ExampleSchema>;
 export const VerificationSchema = z.object({
     verdict: z.enum(["accept", "revise", "reexplore"]),
     summary: Text,
     defects: z.array(IssueSchema).max(100),
+    counterexamples: z.array(ExampleSchema.extend({ section: Id })).max(4).optional(),
 }).strict();
 export type Verification = z.infer<typeof VerificationSchema>;
 export const RevisionSchema = z.object({
@@ -205,6 +228,10 @@ export type Progress = z.infer<typeof ProgressSchema>;
 export function sectionAuthor(progress: Pick<Progress, "author"> | undefined): "model" | "human" | "co-authored" {
     return progress?.author ?? "model";
 }
+export const CorrectionSchema = z.object({
+    section: Id, base: Text, guidance: Text, candidate: bundleSchema(SectionSchema), digest: Text,
+}).strict();
+export type Correction = z.infer<typeof CorrectionSchema>;
 export const StateSchema = z.object({
     version: z.literal(1), id: Id, revision: z.number().int().nonnegative(),
     createdAt: Text, problem: Text, assumptions: Strings,
@@ -215,6 +242,7 @@ export const StateSchema = z.object({
     gate: bundleSchema(GateSchema).nullable(),
     plan: PlanSchema.nullable(),
     sections: z.record(Id, ProgressSchema),
+    correction: CorrectionSchema.optional(),
     verification: bundleSchema(VerificationSchema).nullable(),
     pendingReviewObjections: z.array(ObjectionSchema).optional(),
     knowledge: z.array(KnowledgeSchema),

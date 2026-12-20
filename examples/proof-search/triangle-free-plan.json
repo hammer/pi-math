@@ -1,0 +1,84 @@
+{
+  "target": {
+    "problem": "For a positive integer k, let G be a simple undirected graph with 2k vertices and no triangles. Prove that it has at most k^2 edges, with equality if and only if it is a complete bipartite graph with parts of size k. Give a self-contained argument using elementary counting and algebra. Do not cite an extremal graph theorem."
+  },
+  "setting": "Let k be a positive integer and G a simple undirected triangle-free graph on 2k vertices.",
+  "background": "Self-contained proof using elementary counting and algebra. Do not cite an extremal graph theorem.",
+  "obligations": [
+    {
+      "id": "neighbors",
+      "claim": "For every edge uv, the neighbor sets of its endpoints are disjoint and deg(u)+deg(v)<=2k."
+    },
+    {
+      "id": "count",
+      "claim": "For e edges, the sum of squared vertex degrees is at most 2ke and the sum of degrees is 2e."
+    },
+    {
+      "id": "bound",
+      "claim": "There are at most k^2 edges."
+    },
+    {
+      "id": "degrees",
+      "claim": "If there are k^2 edges then every vertex has degree k."
+    },
+    {
+      "id": "example",
+      "claim": "A complete bipartite graph with k vertices in each part is triangle-free and has k^2 edges."
+    },
+    {
+      "id": "structure",
+      "claim": "Any triangle-free k-regular graph on 2k vertices is complete bipartite with parts of size k."
+    },
+    {
+      "id": "equivalence",
+      "claim": "Combine the claims into the sharp bound with both equality directions, including k=1."
+    }
+  ],
+  "sections": [
+    {
+      "id": "A",
+      "dependsOn": [],
+      "obligations": [
+        "neighbors"
+      ]
+    },
+    {
+      "id": "B",
+      "dependsOn": [
+        "A"
+      ],
+      "obligations": [
+        "count"
+      ]
+    },
+    {
+      "id": "C",
+      "dependsOn": [
+        "B"
+      ],
+      "obligations": [
+        "bound",
+        "degrees"
+      ]
+    },
+    {
+      "id": "D",
+      "dependsOn": [],
+      "obligations": [
+        "example"
+      ]
+    },
+    {
+      "id": "E",
+      "dependsOn": [
+        "C",
+        "D"
+      ],
+      "obligations": [
+        "structure",
+        "equivalence"
+      ]
+    }
+  ],
+  "conclusionId": "E"
+}

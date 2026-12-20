@@ -1,0 +1,5 @@
+{
+  "quote": "Also each v_i is a contact point, so ‖v_i‖ = R.",
+  "explanation": "A smallest support drawn from the entire ball may consist of the center alone. Choose the support among contact points instead.",
+  "test": { "kind": "interior", "points": [[-1], [0], [1]] }
+}

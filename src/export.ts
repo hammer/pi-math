@@ -106,6 +106,8 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
             if (p.phase === "awaiting-plan")
                 parts.push("Next: inspect with /math show plan (or /math show plan --json), edit with /math edit plan --file @plan.json, or continue with /math approve [reason].");
         }
+        if (p.correction)
+            parts.push("Pending correction. Inspect with /math correct " + p.correction.section + " --show");
         if (p.phase === "awaiting-acceptance")
             parts.push("Next: read /math show draft, /math object list and /math audit cone. Resolve serious objections and disputes before /math accept <reason>.");
         if (p.phase === "blocked")
@@ -152,7 +154,7 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
     }
     if (w.pastRuns.length)
         parts.push(`Past runs: ${w.pastRuns.length} (use /math runs to list hashes for /math abstract unify)`);
-    parts.push(`Session audit: ${w.audit.length} model calls; ${w.artifacts.length} inference artifacts; ${w.evidence.length} direct math_check calls.`);
+    parts.push(`Session audit: ${w.audit.length} model calls; ${w.artifacts.length} inference artifacts; ${w.evidence.length} evidence records.`);
     if (d)
         parts.push(`Current discovery: ${d.rounds.length} prover checks (${d.rounds.filter(r => r.proof.outcome === "certified").length} algebraic certificates).`);
     return parts.join("\n");
@@ -252,6 +254,10 @@ export function formatShow(w: Workbench, sub?: string, arg?: string): string {
         }
         else
             lines.push(``, `[No current draft for section ${task.id}]`);
+        if (!prog?.candidate && prog?.previous.length)
+            lines.push("", "Previous draft (superseded)", prog.previous.at(-1)!.value.body);
+        if (p.correction?.section === task.id)
+            lines.push("", "Inspect the pending correction with /math correct " + task.id + " --show");
         const objs = [...(prog?.pendingObjections ?? []), ...(prog?.candidate?.objections ?? [])];
         if (objs.length)
             lines.push(``, `Objections:`, ...objs.map(o => formatObjectionLine(o, `section:${task.id}`)));

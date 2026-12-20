@@ -1,0 +1,25 @@
+{
+  "target": {
+    "problem": "Let d >= 1 and let S be a finite nonempty subset of Euclidean R^d, with diameter D and minimum enclosing ball radius R. Prove that R^2 <= d D^2 / (2(d+1)). For D > 0 prove that equality holds if and only if S contains the vertices of a regular d-simplex of side D. Include D = 0. Give a self-contained proof, with elementary compactness and linear algebra allowed. Prove any support or convex geometry lemma you use. Do not cite Jung's theorem."
+  },
+  "setting": "Let d >= 1 and S be a finite nonempty subset of Euclidean R^d with diameter D. Write R for the infimum of radii of closed balls containing S. Contact points are points of S at distance R from a minimizing center.",
+  "background": "Self-contained proof. Elementary compactness and linear algebra are allowed. Prove any support or convex geometry lemma you use. Do not cite Jung's theorem.",
+  "obligations": [
+    { "id": "existence", "claim": "The minimum radius R is attained." },
+    { "id": "center", "claim": "Every minimizing center is a convex combination of its contact points." },
+    { "id": "support", "claim": "Each minimizing center has a representation as a convex combination of m <= d+1 affinely independent contact points with all m weights positive. Prove the reduction." },
+    { "id": "bound", "claim": "For D > 0, R^2 <= d D^2 / (2(d+1))." },
+    { "id": "necessary", "claim": "For D > 0, equality forces S to contain a regular d-simplex of side D." },
+    { "id": "converse", "claim": "For D > 0, if S contains the vertices of a regular d-simplex of side D, every enclosing ball has squared radius at least d D^2 / (2(d+1)), even with extra points in S." },
+    { "id": "equivalence", "claim": "Combine the results to state and prove the sharp bound and the full if and only if for D > 0." },
+    { "id": "zero", "claim": "Settle the radius bound for D = 0." }
+  ],
+  "sections": [
+    { "id": "A", "dependsOn": [], "obligations": ["existence","center"] },
+    { "id": "B", "dependsOn": ["A"], "obligations": ["support"] },
+    { "id": "C", "dependsOn": ["A","B"], "obligations": ["bound","necessary"] },
+    { "id": "D", "dependsOn": [], "obligations": ["converse"] },
+    { "id": "E", "dependsOn": ["C","D"], "obligations": ["equivalence","zero"] }
+  ],
+  "conclusionId": "E"
+}

@@ -1,0 +1,14 @@
+{
+  "quote": "If x² = 1 then x = 1.",
+  "explanation": "The negative integer root also satisfies the premise.",
+  "test": {
+    "kind": "integer",
+    "domains": [{ "name": "x", "values": [0, 1, -1] }],
+    "premises": [{
+      "kind": "eq",
+      "left": { "kind": "mul", "left": { "kind": "var", "name": "x" }, "right": { "kind": "var", "name": "x" } },
+      "right": { "kind": "int", "value": 1 }
+    }],
+    "conclusion": { "kind": "eq", "left": { "kind": "var", "name": "x" }, "right": { "kind": "int", "value": 1 } }
+  }
+}

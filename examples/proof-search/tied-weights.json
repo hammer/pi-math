@@ -1,0 +1,10 @@
+{
+  "quote": "while all other λ_i' remain positive",
+  "explanation": "Subtracting a multiple of the relation can remove several coefficients at the same minimum ratio. The reduction needs at least one zero.",
+  "test": {
+    "kind": "tie",
+    "points": [[1, 0], [0, 1], [-1, 0], [0, -1]],
+    "weights": [1, 1, 1, 1],
+    "relation": [1, -1, 1, -1]
+  }
+}

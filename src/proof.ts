@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { checkExample, exampleInstruction, witnessObjection } from "./counterexample.ts";
 import { z } from "zod";
 import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, sectionSchemaFor, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, formatZodError, serious, type Section, type ResearchState, type Objection, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
 import { validatePlan, emptyProgress, frontier, reviseGraph } from "./graph.ts";
@@ -123,6 +124,7 @@ export function reexplore(state: ResearchState, reason: string): void {
     state.phase = "explore";
     state.strategy = null;
     state.plan = null;
+    delete state.correction;
     state.sections = {};
     state.verification = null;
     state.gate = null;
@@ -143,6 +145,7 @@ export function amend(state: ResearchState, problem: string, reason: string): vo
     state.strategy = null;
     state.gate = null;
     state.plan = null;
+    delete state.correction;
     state.sections = {};
     state.verification = null;
     state.failure = null;
@@ -234,6 +237,7 @@ export class ProofEngine {
                     s.round++;
                     s.gate = null;
                     s.plan = null;
+                    delete s.correction;
                     s.sections = {};
                     s.verification = null;
                     s.phase = "gate";
@@ -291,12 +295,14 @@ export class ProofEngine {
                         for (const o of [
                             ...(progress.candidate?.objections ?? progress.previous.at(-1)?.objections ?? []),
                             ...(progress.pendingObjections ?? []),
+                            ...(s.pendingReviewObjections?.filter(o => o.sections.includes(id)) ?? []),
                             ...(s.verification?.objections.filter(o => o.sections.includes(id)) ?? []),
                         ])
                             inheritedMap.set(o.id, o);
                         const candidate = await this.runner.run("section", PROMPTS.section, { ...this.context(), assigned: task,
                             dependencies: task.dependsOn.map(d => ({ task: s.plan!.sections.find(t => t.id === d), solution: s.sections[d]!.candidate })),
                             ...(progress.steering?.length ? { steering: progress.steering } : {}),
+                            ...(inheritedMap.size ? { objections: [...inheritedMap.values()] } : {}),
                             priorSection: progress.candidate ?? progress.previous.at(-1) ?? null }, sectionSchemaFor(s.assumptions, task.dependsOn), { inheritedObjections: [...inheritedMap.values()],
                             validate: value => validateSection(value, s.assumptions, task.dependsOn) });
                         throwIfAborted(this.runner.broker.signal);
@@ -323,16 +329,32 @@ export class ProofEngine {
                     if (!s.plan || !Object.values(s.sections).every(p => p.status === "accepted"))
                         throw new Error("Cannot verify an incomplete proof");
                     const ids = new Set(s.plan.sections.map(t => t.id));
-                    s.verification = await this.runner.run("verify", PROMPTS.verify, { ...this.context(), document: draft(s), localAudits: s.sections }, VerificationSchema, {
-                        validate: value => { for (const defect of value.defects) {
-                            if (defect.sections.some(id => !ids.has(id)))
-                                throw new Error("Verifier localized a defect to an unknown section");
-                            if (defect.scope === "section" && !defect.sections.length)
-                                throw new Error("Unlocalized section defect");
-                        } },
+                    const document = draft(s);
+                    const subject = hash([s.id, s.problem, s.assumptions, s.plan, document]);
+                    const inherited = s.verification?.objections ?? s.pendingReviewObjections ?? [];
+                    const instruction = PROMPTS.verify + " " + exampleInstruction +
+                        " Include the affected section ID in each counterexample. Only submit refutations there. Record other issues in defects.";
+                    s.verification = await this.runner.run("verify", instruction, { ...this.context(), document, localAudits: s.sections }, VerificationSchema, {
+                        validate: value => {
+                            for (const defect of value.defects) {
+                                if (defect.sections.some(id => !ids.has(id)))
+                                    throw new Error("Verifier localized a defect to an unknown section");
+                                if (defect.scope === "section" && !defect.sections.length)
+                                    throw new Error("Unlocalized section defect");
+                            }
+                            const checked = (value.counterexamples ?? []).map(({ section, ...example }) => {
+                                if (!ids.has(section)) throw new Error("Unknown counterexample section");
+                                const body = s.sections[section]!.candidate!.value.body;
+                                return witnessObjection(section, subject, checkExample(body, example));
+                            });
+                            // A later global review may discharge old evidence only
+                            // after the text changes or a human records an override.
+                            return [...checked, ...inherited.filter(o => o.source === "counterexample" &&
+                                o.sections.some(id => s.sections[id]?.candidate?.value.body.includes(o.claim)))];
+                        },
                         intrinsicIssues: value => value.defects,
                         preserveAllObjections: true,
-                        inheritedObjections: s.verification?.objections ?? s.pendingReviewObjections ?? [],
+                        inheritedObjections: inherited,
                     });
                     delete s.pendingReviewObjections;
                     const v = s.verification.value;

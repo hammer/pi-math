@@ -1,0 +1,87 @@
+{
+  "target": {
+    "problem": "Let d >= 1 and let S be a finite nonempty subset of Euclidean R^d, with diameter D and minimum enclosing ball radius R. Prove that R^2 <= d D^2 / (2(d+1)). For D > 0 prove that equality holds if and only if S contains the vertices of a regular d-simplex of side D. Include D = 0. Give a self-contained proof, with elementary compactness and linear algebra allowed. Prove any support or convex geometry lemma you use. Do not cite Jung's theorem."
+  },
+  "setting": "Let d >= 1 and S be a finite nonempty subset of Euclidean R^d with diameter D. Write R for the infimum of radii of closed balls containing S. Contact points are points of S at distance R from a minimizing center.",
+  "background": "Self-contained proof. Elementary compactness and linear algebra are allowed. Prove any support or convex geometry lemma you use. Do not cite Jung's theorem.",
+  "obligations": [
+    {
+      "id": "existence",
+      "claim": "A minimum center c exists. Show this using continuity of the maximum distance, and boundedness of a minimizing sequence."
+    },
+    {
+      "id": "center",
+      "claim": "For any minimizing center c, translate c to 0 and let T be the translated contacts. Prove that 0 is in conv(T) by deriving all these steps. Prove conv(T) compact as the image of a simplex of coefficients. Take p of smallest norm in conv(T). For each v in T, expand the squared norm of p+t(v-p) and deduce p·v >= ||p||². Show that if p is nonzero a small move of the center to t p strictly decreases every contact distance. For each noncontact separately show that it stays inside the old radius, including the case of no noncontacts. Deduce the contradiction. Do not cite a separation or projection theorem."
+    },
+    {
+      "id": "support",
+      "claim": "Given any nonempty finite T in R^d with 0 in its convex hull, prove that a representation of 0 as a convex combination with the fewest positive terms has m <= d+1 terms and its support is affinely independent. Work on just the positive terms. If the lifted vectors (v_i,1) have a nontrivial relation with coefficients a_i, show how to subtract a common multiple of the a_i from the weights to eliminate a term. Specify the multiple, prove all constraints preserved and get a contradiction. Use only linear algebra. Do not invoke Carathéodory or make any assertion of positivity on the whole set T."
+    },
+    {
+      "id": "bound",
+      "claim": "Suppose m<=d+1 affinely independent vectors v_i have common norm R, pair distances <=D with D>0, and positive weights p_i summing to one with sum_i p_i v_i=0. By expanding squares prove sum_{i,j} p_i p_j ||v_i-v_j||² = 2R². Use the zero diagonal and sum_i (p_i-1/m)² >= 0 to prove R² <= d D² / (2(d+1))."
+    },
+    {
+      "id": "necessary",
+      "claim": "Under these hypotheses show that equality forces m=d+1, equal weights and every distinct pair at distance D, giving a regular d-simplex. Explain strictness at each step."
+    },
+    {
+      "id": "converse",
+      "claim": "Let n=d+1 and w_1,...,w_n be regular simplex vertices of side D>0, with b their average. For an arbitrary z in R^d, prove the identity (1/n) sum_i ||z-w_i||² = ||z-b||² + (1/(2n²)) sum_{i,j} ||w_i-w_j||² by expanding both sums explicitly. Count the ordered pairs to deduce that every ball containing these points, even in a larger set, has squared radius >= d D²/(2(d+1)). Do not use any formula for the circumradius."
+    },
+    {
+      "id": "equivalence",
+      "claim": "For D>0 apply A to a minimizing center, B to the translated contacts, C to the resulting support, and D to any contained regular simplex. Prove the bound and both directions of equality: S contains the vertices of a regular d-simplex of side D if and only if R² = d D² / (2(d+1)). Extra points are allowed. Explicitly relate the translated vectors back to S."
+    },
+    {
+      "id": "zero",
+      "claim": "Prove the bound when D=0."
+    }
+  ],
+  "sections": [
+    {
+      "id": "A",
+      "dependsOn": [],
+      "obligations": [
+        "existence",
+        "center"
+      ]
+    },
+    {
+      "id": "B",
+      "dependsOn": [],
+      "obligations": [
+        "support"
+      ]
+    },
+    {
+      "id": "C",
+      "dependsOn": [],
+      "obligations": [
+        "bound",
+        "necessary"
+      ]
+    },
+    {
+      "id": "D",
+      "dependsOn": [],
+      "obligations": [
+        "converse"
+      ]
+    },
+    {
+      "id": "E",
+      "dependsOn": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "obligations": [
+        "equivalence",
+        "zero"
+      ]
+    }
+  ],
+  "conclusionId": "E"
+}

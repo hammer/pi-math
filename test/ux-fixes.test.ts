@@ -826,7 +826,7 @@ test("/math premise + /math use-conjecture is never circular, /math config prese
         // Run discovery -> /math premise -> /math use-conjecture: target conjecture must NOT appear in its own Assumptions!
         await h.command("dataset euler-data.json");
         await h.command("discover run");
-        assert.match(h.messages.at(-1)!, /0 direct math_check calls/);
+        assert.match(h.messages.at(-1)!, /0 evidence records/);
         assert.match(h.messages.at(-1)!, /3 prover checks/);
         assert.match(h.messages.at(-1)!, /Round premises:/);
         await h.command("export");

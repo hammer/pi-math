@@ -93,6 +93,8 @@ Before calling a recipe validated end to end, also complete the beginner theorem
 
 ## Compare proof search strategies
 
+To split a whole theorem into claims and audit the assembled argument, see the [fixed proof plan experiment](PROOF-PLANS.md). The same blind grading command accepts both types of report.
+
 Use the separate [proof search runner](../examples/evaluate-proof-search.ts) to study one fixed proof obligation. It never changes a proof session, approves a route or accepts a proof. The default task is the [minimum enclosing ball problem](../examples/proof-search/geometry.json) from [#24](https://github.com/hammer/pi-math/issues/24). Supply `--task file.json` for another statement. Include a nonempty `problem` string and, if needed, `assumptions` (strings), `dependencies` (objects with `id` and `claim`) and `objections` from the existing ledger. Verify these inputs before running the experiment. Changing any of them requires a new run.
 
 Two other fixed tasks reproduce the [tree bound](../examples/proof-search/tree.json) and [uniform convergence](../examples/proof-search/convergence.json) problems. Use the [geometry reference proof](POCHI-GEOMETRY.md) and [claim-by-claim checks](#score-a-proof-one-claim-at-a-time) when grading, including the two counterexamples separately. Keep those checks out of the worker prompts.

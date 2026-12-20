@@ -13,10 +13,14 @@ export function reviewInstruction(stage: string) {
     return ATTACK;
 }
 export interface TreeOptions<T> {
-    validate?: (value: T) => void;
+    /** Local checks can return blocking evidence against the fixed input.
+     * A critique of a different candidate cannot erase it within this stage. */
+    validate?: (value: T) => void | Objection[];
     intrinsicIssues?: (value: T) => z.infer<typeof IssueSchema>[];
     preserveAllObjections?: boolean;
     inheritedObjections?: Objection[];
+    /** Local review of a section whose declared prerequisites have already passed review. */
+    reviewedDependencies?: boolean;
 }
 /** Shuffle once per layer, then deal consecutive groups, wrapping at the end.
  * The exposure counts differ by at most one, even on a partial last cycle.
@@ -67,15 +71,19 @@ export class StageRunner {
         if (error) throw new BudgetError(`Stage ${stage} ${error}`);
         const stageId = `s-${this.runId}-${++this.serial}`;
         const targetObjections = new Map<string, Objection>();
+        const evidence = new Map<T, Objection[]>();
+        const locked = new Set<string>();
         const merge = (groups: readonly (readonly Objection[])[]) => [...new Map(groups.flat().map(o => [o.id, o])).values()];
         const review = async (id: string, value: T, inherited: Objection[], proposedResolutions: {
             id: string;
             reason: string;
         }[], parents: string[]): Promise<Bundle<T>> => {
             const intrinsic = (options.intrinsicIssues?.(value) ?? []).map((issue, i) => ({ ...issue, id: `${id}-finding-${i}`, source: id }));
-            const all = merge([inherited, intrinsic]);
+            const all = merge([inherited, intrinsic, evidence.get(value) ?? []]);
             const reviewSchema = reviewSchemaFor(all);
-            const instruction = reviewInstruction(stage);
+            const instruction = reviewInstruction(stage) + (stage === "section" && options.reviewedDependencies
+                ? " This is a local review. The claims in task.dependencies have proofs in earlier sections. Do not require those proofs to be repeated here. For every use, check that the hypotheses apply to the exact objects chosen and that the stated conclusion suffices. No other lemma is exempt."
+                : "");
             const reviews = await settleAll(Array.from({ length: this.config.reviewers }, async (_, i) => {
                 const reviewId = `${id}-review-${i}`;
                 const judgment = await askValidated(`${stage}/critic`, instruction, { task: input, artifact: value, inheritedObjections: all, proposedResolutions, perspective: PERSPECTIVES[i % PERSPECTIVES.length] }, reviewSchema);
@@ -84,8 +92,13 @@ export class StageRunner {
             // A discharge needs explicit agreement by every independent reviewer.
             // Human-overridden objections remain visibly preserved in the ledger (non-destructive).
             const resolved = new Set(reviews[0]!.review.resolved.map(r => r.id).filter(id => reviews.every(r => r.review.resolved.some(x => x.id === id))));
-            const objections = all.filter(o => o.humanDisposition?.kind === "override" || !resolved.has(o.id));
             const normText = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+            // A reviewer alone cannot clear an unchanged, challenged step. An
+            // irrelevant witness can still be explicitly overridden by a human.
+            const body = stage === "section" && typeof value === "object" && value && "body" in value &&
+                typeof value.body === "string" ? value.body.replace(/\s+/g, " ") : "";
+            const objections = all.filter(o => o.humanDisposition?.kind === "override" || !resolved.has(o.id) || locked.has(o.id)
+                || (o.source === "counterexample" && body.includes(o.claim.replace(/\s+/g, " "))));
             const objKey = (o: Pick<Objection, "scope" | "sections" | "severity" | "claim" | "reason">) =>
                 `${o.scope}|${[...o.sections].sort().join(",")}|${o.severity}|${normText(o.claim)}|${normText(o.reason)}`;
             const existingKeys = new Set(objections.map(objKey));
@@ -107,7 +120,7 @@ export class StageRunner {
                 }
             }
             for (const o of objections)
-                if (o.scope === "target" || o.source === "human" || o.humanDisposition?.kind === "override" || options.preserveAllObjections)
+                if (locked.has(o.id) || o.scope === "target" || o.source === "human" || o.humanDisposition?.kind === "override" || options.preserveAllObjections)
                     targetObjections.set(o.id, o);
             const result: Bundle<T> = { id, value, objections, reviews, parents };
             this.artifacts.push(result);
@@ -120,7 +133,13 @@ export class StageRunner {
             const validate = (response: V) => {
                 if (!extract || !options.validate) return;
                 const draft = extract(response);
-                try { options.validate(draft); }
+                try {
+                    const checked = options.validate(draft);
+                    if (checked?.length) {
+                        evidence.set(draft, checked);
+                        for (const objection of checked) locked.add(objection.id);
+                    }
+                }
                 catch (error) { throw new RejectedDraft(draft, error); }
             };
             let feedback: string | null = null, rejectedDraft: unknown;
@@ -166,7 +185,8 @@ export class StageRunner {
             const shared = level === widths.length - 1 ? [...targetObjections.values()] : [];
             population = await collect(groups.map(async (group, i) => {
                 const id = `${stageId}-level-${level}-${i}`;
-                const inherited = merge([...group.map(c => c.objections), shared]);
+                const inherited = merge([...group.map(c => c.objections), shared,
+                    (options.inheritedObjections ?? []).filter(o => o.source === "counterexample")]);
                 const responseSchema = z.object({ value: schema, resolutions: resolutionsFor(inherited, "aggregator") }).strict();
                 const result = await askValidated(`${stage}/synthesize`, `${instruction}\nConstruct one new artifact from the sampled candidates AND critiques. Combine compatible mathematics, preserve useful minority routes, and retain uncertainty. Supply a disposition for any inherited objection you believe is repaired, refuted or irrelevant. Copy its full ID exactly. Return resolutions=[] if none. A separate reviewer decides whether it is discharged.`, { task: input, candidates: group, inheritedObjections: inherited }, responseSchema, r => r.value);
                 return review(id, result.value, inherited, result.resolutions, group.map(g => g.id));

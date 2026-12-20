@@ -2,6 +2,7 @@ import { z } from "zod";
 import { hash } from "./store.ts";
 import { SearchTaskSchema, SearchVariant } from "./proof-search.ts";
 import { Id, SectionSchema, Text } from "./schema.ts";
+import { parsePlanReport } from "./decomposition.ts";
 
 // Read only the fields needed for grading. Private requests and reviews stay in the report.
 const Input = z.object({
@@ -13,10 +14,21 @@ const Input = z.object({
 const Grade = z.object({
     key: Text, target: z.object({ problem: Text, assumptions: z.array(Text),
         dependencies: z.array(z.object({ id: Id, claim: Text }).strict()) }).strict(),
-    body: Text, correct: z.boolean(), reason: Text,
+    body: z.string().min(1).max(301000), correct: z.boolean(), reason: Text,
 }).strict();
 
+function parseWhole(data: unknown) {
+    const { r, spec, body, selected } = parsePlanReport(data);
+    const { problem, assumptions, dependencies } = spec.study.target;
+    const target = { problem, assumptions, dependencies };
+    const proofs = new Map(body ? [["whole", { key: hash({ target, body }), target, body, correct: null, reason: "" }]] : []);
+    return { plan: { variant: r.correction ? "assisted" : "decomposed" }, taskHash: hash(spec.study.target), status: r.status,
+        proofs, selected, ranked: selected ? [selected] : [], shortlist: selected ? [selected] : [],
+        planningMinutes: r.planningMinutes };
+}
+
 function parse(data: unknown) {
+    if (z.object({ revision: z.literal("proof-plan-v1") }).safeParse(data).success) return parseWhole(data);
     const r = Input.parse(data);
     if (hash(r.task) !== r.taskHash) throw new Error("The target, assumptions, dependencies or objections changed");
     const { problem, assumptions, dependencies } = r.task;
@@ -29,7 +41,7 @@ function parse(data: unknown) {
     if (proofs.size !== r.drafts.length || [...r.shortlist, ...r.ranked, ...(r.selected ? [r.selected] : [])].some(id => !proofs.has(id))
         || (r.status === "returned") !== !!r.selected || (r.selected && !r.shortlist.includes(r.selected)))
         throw new Error("Inconsistent draft references");
-    return { ...r, proofs };
+    return { ...r, proofs, planningMinutes: null };
 }
 
 export function blindPacket(reports: unknown[]) {
@@ -53,6 +65,9 @@ export function scoreSearch(reports: unknown[], grades: unknown) {
         return { variant: r.plan.variant, taskHash: r.taskHash, status: r.status, drafts: all.length,
             hadCorrect: all.includes(true), shortlistedCorrect: r.shortlist.some(correct),
             rankFirstCorrect: r.ranked.length ? correct(r.ranked[0]!) : null,
-            returnedCorrect: r.selected ? correct(r.selected) : null };
+            returnedCorrect: r.selected ? correct(r.selected) : null,
+            falseApproval: !!r.selected && !correct(r.selected),
+            correctDraftsExcluded: [...r.proofs.keys()].filter(id => correct(id) && !r.ranked.includes(id)).length,
+            planningMinutes: r.planningMinutes };
     });
 }

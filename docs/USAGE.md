@@ -20,6 +20,9 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 | `/math start <question>` | Start a proof project; archive the previous proof into `pastRuns` and reset proof-scoped alignments (retaining `theory.*` alignments). |
 | `/math status` | Inspect the current branch's state, gate obligations/tasks, section failures/objections, review-cone alignment, and past-run count. |
 | `/math show [route\|plan [--json]\|section <id>\|draft]` | Inspect the full route strategy, proof plan (or copyable edit JSON via `--json`), section draft/objections, or assembled proof inline without exporting. |
+| `/math challenge <id> [--file @example.json]` | Ask a fresh worker for a counterexample or check a project file offline. A checked violation opens a major objection. |
+| `/math correct <id> <guidance>` | Preview a replacement for one lemma and its local review. Further guidance refines the pending preview. |
+| `/math correct <id> --show\|--apply\|--discard` | Inspect, install or drop a preview without further model calls. Application requires a complete, reviewed replacement. |
 | `/math step` | Advance one phase or one eligible wave of sections. |
 | `/math run` | Advance until a human gate, completion, limit, or failure. |
 | `/math approve [reason]` | Approve the current route or plan. |
@@ -64,6 +67,48 @@ After `/math export`, run this optional command in the printed directory. It lis
 ```sh
 jq -r '.audit[].value | [.role, (.response.stopReason // "-"), (.response.usage.output // "-"), (if .response then (.response.text | length) else "-" end), (.error // "-")] | @tsv' research.json
 ```
+
+### Test and repair a lemma
+
+Suppose the approved plan has a section called `roots` whose draft says “If x² = 1 then x = 1.” The [example file](../examples/proof-search/square-root.json) quotes that sentence, encodes the premise and conclusion, and asks Pi Math to try three integers. Run these commands from a checkout with that draft, or copy the example into your project and adapt the quote and test to your claim.
+
+```text
+/math show section roots
+/math challenge roots --file @examples/proof-search/square-root.json
+/math object list
+/math correct roots Factor x²−1. Include both roots and check them in the equation.
+/math correct roots --show
+```
+
+The premise excludes zero. One satisfies the conclusion. **Minus one falsifies it.** The checker attaches the example to the quoted section and reopens that section and its dependents. Other branches keep their reviews. A pinned section keeps its text and the objection blocks acceptance. To let the writer change it, use `/math edit section roots --unpin` on its own.
+
+The correction uses one writer call and one fresh critic call, even with a larger profile. They receive the prior draft, the assigned claim, the declared prerequisite claims and outstanding objections. Inspect the proof, gaps and proposed resolutions. Repeat `/math correct roots <more guidance>` to refine it, or use `/math correct roots --discard`. A saved preview survives session restoration. Changes to the underlying proof make it stale.
+
+When the corrected argument establishes both directions and the review is clear, continue with
+
+```text
+/math correct roots --apply
+/math run
+/math show draft
+/math object list
+```
+
+Application preserves previous drafts, records your decision and reopens dependent work. The proof needs a fresh global review and human acceptance. A critic cannot dismiss a counterexample while the challenged wording remains. If the test misrepresents the mathematics, record the specific reason with `/math object override <id> <reason>`. The original evidence remains available in the exported `research.json`.
+
+#### What the checker verifies
+
+Omit `--file` to ask a fresh worker for one example. This sends the task, assumptions, dependency claims and section body to the configured worker. The worker sees no prior reviews. A file check uses zero model calls. Ordinary global verification can also submit up to four examples per draft during its existing calls.
+
+Each file has an exact `quote`, an `explanation` of the proposed connection and a `test`. Inputs are data. The checker executes no user or model code.
+
+| Test | Local check |
+| --- | --- |
+| [`integer`](../examples/proof-search/square-root.json) | Enumerate at most 4,096 assignments and look for true premises with a false conclusion. Expressions use `var`, `int`, `add`, `sub`, `mul`, `eq`, `not`, `and` and `implies` with exact integer arithmetic. |
+| [`interior`](../examples/proof-search/interior.json) | Opposite outermost points force the enclosing ball to be centered at zero. If zero is in the set, its one-point support can lie strictly inside. |
+| `positive` | With the same center certificate, check a separating normal. For points `[[-1,0],[1,0],[0,1]]` and normal `[0,1]`, a zero mean forces the third contact's weight to vanish. |
+| [`tie`](../examples/proof-search/tied-weights.json) | Validate positive centered weights and an affine relation on a common sphere. Cross-multiply to detect tied minimum ratios in the support reduction. |
+
+The checker decides the encoded calculation. **You must check that the test captures the quoted inference and all its hypotheses.** A failed search, an inapplicable example or an abstaining model provides no proof. A shortened or changed quote must be matched to the current draft before replay.
 
 ### Edit a proof and resolve objections
 

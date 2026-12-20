@@ -2,6 +2,8 @@
 
 The [task](../examples/proof-search/geometry.json) asks for the best upper bound on the radius of a ball containing a finite set in $\mathbb R^d$. The answer must prove the equality criterion in both directions and supply its own convex geometry lemmas. The [proof search runner](EVALUATION.md#compare-proof-search-strategies) receives only the task. Keep the checks below out of worker inputs.
 
+The [follow-up on eight H200s](POCHI-PLAN-TRIAL.md) tests the five-section plan and the same repair strategy on this problem.
+
 ## Field test on 2026-12-20
 
 An agent ran the single-section pilot on FM-Pochi-32B-IMO26 step 225 (BF16, revision `f14030d3`) on one H200. It used vLLM 0.25.1, the Olmo3Sink plugin at `463682bb`, FlashAttention, the DFlash draft, the guarded scheduler, decode graphs, 32-token blocks, prefix caching and four slots. The service verified the weights from object storage and reused the installed image. The longer context needed a new compilation cache.

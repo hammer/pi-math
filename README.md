@@ -87,6 +87,8 @@ The following decisions fit one scripted run. Inspect what your model actually p
 
 **Draft.** The j-th positive odd integer is 1 + 2(j−1) = 2j−1. Let S(n) be the sum of the first n terms. Then S(1) = 1 = 1². For an integer k ≥ 1, assume S(k) = k². Then S(k+1) = S(k) + 2(k+1) − 1 = k² + 2k + 1 = (k+1)². Induction proves the claim for every integer n ≥ 1.
 
+**If a step looks wrong**, use the section ID from `/math show plan`. For example, `/math challenge step` asks a fresh worker for a counterexample. Pi Math checks the example locally. Use `/math correct step Explain why the new term is 2k+1.` to preview a replacement and its critique. Only `/math correct step --apply` installs the preview. See [how to test and repair a lemma](docs/USAGE.md#test-and-repair-a-lemma) for a worked example and call costs.
+
 **Acceptance.** At `awaiting-acceptance`, check the actual draft and resolve material objections and disputes. If you agree, record why and export.
 
 ```text
@@ -124,6 +126,7 @@ An optional Lean adapter runs a deterministic translation in a locally configure
 - [Model recommendations and generation settings](docs/MODELS.md)
 - [Opt-in model evaluation and human adjudication](docs/EVALUATION.md)
 - [Compare proof synthesis, repair and blind selection on one theorem](docs/EVALUATION.md#compare-proof-search-strategies)
+- [Test proof decomposition and independent reviews on paired examples](docs/PROOF-PLANS.md)
 - [Serving benchmarks](docs/EVALUATION.md#benchmark-serving) and [experimental Pochi deployment on Nebius](docs/LOCAL-MODELS.md#benchmark-pochi-on-nebius)
 - [Onboarding implementation plan and review](docs/ONBOARDING-PLAN.md)
 - [User guide, command reference, and budgets](docs/USAGE.md)

@@ -166,9 +166,10 @@ function assertNoTargetDrift(state: ResearchState, file: EditOptions): void {
 }
 
 /** Editing invalidates a global verdict. Its objections still need a disposition. */
-function invalidateReview(state: ResearchState) {
+export function invalidateReview(state: ResearchState) {
     if (state.verification?.objections.length)
-        state.pendingReviewObjections = state.verification.objections;
+        state.pendingReviewObjections = [...new Map([...(state.pendingReviewObjections ?? []),
+            ...state.verification.objections].map(o => [o.id, o])).values()];
     state.verification = null;
 }
 

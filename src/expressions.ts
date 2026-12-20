@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FeatureName } from "./schema.ts";
 import { hash } from "./store.ts";
 export type Expr = {
     kind: "int";
@@ -18,7 +19,7 @@ export type Expr = {
     right: Expr;
 };
 export type DefinitionEnv = Readonly<Record<string, Expr>>;
-export const FeatureName = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
+export { FeatureName };
 export const ExprSchema: z.ZodType<Expr> = z.lazy(() => z.union([
     z.object({ kind: z.literal("int"), value: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER) }).strict(),
     z.object({ kind: z.literal("var"), name: FeatureName }).strict(),
