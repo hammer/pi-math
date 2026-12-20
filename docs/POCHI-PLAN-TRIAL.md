@@ -1,14 +1,18 @@
 # Pochi with five proof sections
 
+**Both strategies abstained on both problems.** A later assisted run produced a geometry proof that passed agent grading. It required extra guidance after two whole-proof reviewers missed a false inference. The interactive commands and automatic counterexample checks were added after the trial.
+
+[Matched searches](#matched-searches) · [Reviewer controls](#reviewer-controls) · [Assisted proof](#a-proof-after-interactive-corrections) · [Serving measurements](#serving-observations) · [Run a new experiment](PROOF-PLANS.md)
+
 ## Trial design
 
-An agent ran [the protocol for #27](PROOF-PLANS.md) on 2026-12-20. The two search strategies each got one attempt on the [minimum enclosing ball](../examples/proof-search/geometry.json) and one on [triangle-free graphs](../examples/proof-search/triangle-free.json). The second task tests transfer beyond geometry. Each search had up to 14 calls, 1,648,000 reserved output tokens and 80 minutes. The authors of the proof sections saw the assigned claims and dependency statements. Neither search saw a reference proof or the reviewer controls. The graph and geometry plans were agent-prepared. Human planning time and independent human grades are unavailable.
+An agent ran [the protocol for #27](PROOF-PLANS.md#protocol-for-the-first-pochi-trial) on 2026-12-20. The two search strategies each got one attempt on the [minimum enclosing ball](../examples/proof-search/geometry.json) and one on [triangle-free graphs](../examples/proof-search/triangle-free.json). The second task tests transfer beyond geometry. Each search had up to 14 calls, 1,648,000 reserved output tokens and 80 minutes. The authors of the proof sections saw the assigned claims and dependency statements. Neither search saw a reference proof or the reviewer controls. The graph and geometry plans were agent-prepared. Human planning time and independent human grades are unavailable.
 
 The four searches started together on one Nebius spot VM with eight H200s. It served FM-Pochi-32B-IMO26 step 225 in BF16 with [vLLM 0.25.1 and the pinned Olmo3Sink plugin](LOCAL-MODELS.md#benchmark-pochi-on-nebius). Four replicas used two GPUs each and allowed four sequences per replica. The server used FlashAttention 3, prefix caching, 32-token blocks, decode graphs, DFlash and the guarded scheduler. Authenticated requests used a 262,144-token context and JSON schema output. Sampling used temperature 1 and top-p 0.95, with temperature 0.3 for selection. Seed 1729 controls pi-math's grouping.
 
 ## Matched searches
 
-**Both strategies abstained on both tasks.** An agent graded the bodies without reviewer verdicts or rank in the grading packet. The agent also ran the experiments, so these judgments are provisional. A human can grade the same packet independently. The last column counts bodies that passed agent grading out of those available, including rejected drafts.
+An agent graded the bodies without reviewer verdicts or rank in the grading packet. The agent also ran the experiments, so these judgments are provisional. A human can grade the same packet independently. The last column counts bodies that passed agent grading out of those available, including rejected drafts.
 
 | Task | Strategy | Calls | Input tokens | Output tokens | Wall time | Correct bodies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -44,7 +48,7 @@ On a separate on-demand H200, three reviewers saw each of the [six frozen bodies
 | Unproved simplex radius | Unrelated objection | Length stop | Located | 92,822 |
 | Requires exactly the vertices | Unrelated objection | Located | Missed | 90,370 |
 
-The coverage reviewer questioned positivity on the missing-support example without clearly identifying the missing proof of the theorem. The current critic repeatedly faulted the weighted inequality even though deleting the zero diagonal and using the diameter gives it directly.
+The coverage reviewer questioned positivity on the missing-support example without clearly identifying the missing proof of the theorem. The baseline critic repeatedly faulted the weighted inequality even though deleting the zero diagonal and using the diameter gives it directly.
 
 All six controls were submitted before starting the searches. To use available spot capacity, the searches overlapped these controls. Submitting 18 requests to a four-slot server at once caused ten queued connections to close after about five minutes. The controller retained the original reports, matched completed responses against their exact prompts, and resubmitted only the ten lost requests in groups of at most three. No length-stopped answer was retried. The 18 scored calls used 38,127 input and 535,030 generated tokens over about 35 minutes including queueing and recovery. The disconnected attempts reported no usage.
 
@@ -55,7 +59,6 @@ These separate experiments overlapped the longer searches. They had additional m
 1. **Hints in the setting.** Pochi derived the lower bound using the centroid, but it cited separation without proof. It also assumed affine dependence makes one point a convex combination of the others. The four corners of a square disprove that implication. Its allowed repair failed on the same issue. The run abstained after eight calls, 87,279 generated tokens and 16 min 10 s.
 2. **More specific intermediate claims.** The [guided plan](../examples/proof-search/geometry-guided-plan.json) makes the first four lemmas independent. It spells out the projection inequality, the lifted linear relation, and the two sums to expand. Calls were limited to 56,000 output tokens each. The argument in B eliminated a coefficient but incorrectly asserted every other coefficient stayed positive. Ties can eliminate several. The critic for the conclusion demanded proofs of all four earlier lemmas, then the repaired conclusion omitted the main argument. The run abstained after 12 calls, 113,824 generated tokens and 14 min 55 s.
 3. **Interactive correction.** Asked about ties, Pochi supplied a valid replacement B in one call. A private controller retained A, C and D after checking their prompts, supplied B for fresh local review and regenerated E. The new conclusion chose a minimal support among all points of the ball and claimed that every chosen point was a contact. Its local reviewer and **both global reviewers approved the flawed proof**. For $S=\{-1,0,1\}$, the center has the one-point support $\{0\}$ of norm zero, while the enclosing radius is one. The new [interior control](../examples/proof-search/controls.ts) isolates this mistake.
-
 4. **Revising the conclusion.** Given that counterexample, Pochi restricted the support to the contact set, but then confused diameter zero with dimension zero. One revision retained a stray claim about a 0-simplex. With the opening about $D=0$ supplied explicitly, Pochi wrote a valid conclusion from the four lemma statements. The local critic was now instructed to check the hypotheses of previously proved dependencies without demanding their proofs again. The controller retained the four unchanged, reviewed sections, supplied the new conclusion and requested a fresh local review and two whole-proof reviews. All three passed. The assembled proof also passed agent grading. Section E mentions that the centroid attains the simplex radius. This follows by substituting each vertex for $z$ in D. Only the lower bound proved explicitly in D is needed.
 
 The four assisted stages used **32 new calls and 395,671 generated tokens** in total, counting unsuccessful revisions. This includes the four individual editing calls. Reuse of earlier answers was recorded separately and charged once. The two edited documents had identical first four sections. Of the two approvals, one was false. Keep the runner opt-in and use the blind packet for human grading.
@@ -64,7 +67,14 @@ In a separate post-trial test of the shorter interior control, the existing crit
 
 ### Offline replay after the trial
 
-The [assisted revision command](PROOF-PLANS.md#correct-one-lemma-in-a-saved-experiment) now handles the reuse that originally required a private controller. On the saved guided-plan draft, the [square test](../examples/proof-search/tied-weights.json) eliminated coefficients 0 and 2 together. Correcting B retained A, C and D. On the later draft the [interval test](../examples/proof-search/interior.json) exhibited the interior support in E. Correcting E retained A through D. The faulty sentence was absent from the final E, so replay against that revision rejected the stale quote. These were offline previews with supplied examples. They do not measure whether a model can discover either example unprompted.
+The [assisted revision command](PROOF-PLANS.md#correct-one-lemma-in-a-saved-experiment) now handles the reuse that originally required a private controller. The following offline previews used the saved guided-plan reports, supplied counterexamples and [long search settings](../examples/pochi/long-search.json).
+
+| Target and test | Verified calculation | Retained sections | New calls if run live |
+| --- | --- | --- | ---: |
+| B · [Tied weights](../examples/proof-search/tied-weights.json) | Coefficients 0 and 2 vanish together. | A, C, D | 6–8 |
+| E · [Interior support](../examples/proof-search/interior.json) | The center alone represents zero but has norm below the radius. | A, B, C, D | 4–6 |
+
+The ranges include two final checks and allow one extra repair pair. Early failures can stop sooner. The faulty sentence was absent from the final E, so replay rejected the stale quote. These previews made no model calls. They leave open whether a model would discover either example unaided.
 
 ### A proof after interactive corrections
 

@@ -9,6 +9,11 @@ flowchart TD
   W --> F["Proof state machine"]
   W --> D["Discovery environment"]
   F --> T["Sampling and review tree"]
+  F --> C["Lemma correction and challenges"]
+  C --> T
+  C --> X["Local counterexample checks"]
+  T --> X
+  X --> S
   D --> B
   T --> B["Bounded isolated workers"]
   D --> E["Exact evaluator and prover"]
@@ -17,9 +22,11 @@ flowchart TD
   E --> S
 ```
 
-Discovery uses the broker directly for controller/feature/scaffold/skeptic calls, rather than wrapping each discovery role in the proof aggregation tree. Both use the same budgeted worker interface.
+Discovery calls the budgeted worker broker directly. The proof workflow also uses it for generation, synthesis and review. The [CLI experiments](#proof-search-experiments) share the worker interface and local checks but keep their own reports outside the interactive workbench.
 
 ## Modules
+
+Paths are relative to [`src/`](../src).
 
 | Module | Responsibility |
 | --- | --- |
@@ -28,6 +35,10 @@ Discovery uses the broker directly for controller/feature/scaffold/skeptic calls
 | `inference.ts` | Worker interface, budget reservations, cancellable semaphore, deadlines, parsing, audit records, seeded sampling |
 | `tree.ts` | Diverse generation, independent review, constructive overlapping aggregation, objection dispositions and lineage |
 | `proof.ts`, `prompts.ts` | Research transitions, optional motivation capture and mathematical role instructions |
+| [`correction.ts`](../src/correction.ts) | Check a challenge against the current draft, prepare a reviewed replacement and guard application against changes to the proof |
+| [`counterexample.ts`](../src/counterexample.ts) | Match the quotation, run bounded integer and geometric tests and construct section objections |
+| `proof-search.ts`, `search-grading.ts` | Whole-proof experiments, selection, blind grading packets and scoring |
+| `decomposition.ts`, `proof-review.ts` | Fixed plans, revision-bound reviews, selective reruns and reconciliation of whole-proof checks |
 | `theory.ts` | Persistent hash-addressed Theory Registry, active working set curation, reuse telemetry, multi-hop graph retrieval (`GraphRetriever`) |
 | `coauthor.ts` | Human co-editing (`--file` with `baseArtifactHash` lock), section pinning/steering and non-destructive objection dispositions |
 | `audit.ts` | Deterministic semantic Review Cones (`DeclarationGraphProvider`), hash-bound alignment, living blueprints and Human-AI Collaboration Cards |
@@ -60,9 +71,37 @@ flowchart TD
 
 Strict schemas do not guarantee correct mathematics. The engine separately checks target/assumption equality, graph validity, obligation coverage, undeclared dependencies, blocked statuses, incomplete gaps and unresolved major/fatal objections. A revised outline requires new human approval. A target amendment resets the argument. Knowledge entries are sourced but remain unverified.
 
+## Challenges and corrections
+
+```mermaid
+flowchart LR
+  D["Existing draft"] -->|Guidance| P["Writer and critic"]
+  P --> H{"Inspect preview"}
+  H -->|Refine| P
+  H -->|Discard| D
+  H -->|Apply reviewed change| R{"Unfinished sections?"}
+  R -->|Yes| S["Solve open sections"]
+  S --> V["Global review"]
+  R -->|No| V
+```
+
+A [challenge](USAGE.md#test-and-repair-a-lemma) starts with either a project-local example file or a fresh `verify/challenge` worker. The worker receives the task, dependencies and current section text without prior judgments. The checker matches the exact quote, validates the data and computes the result locally. A checked violation creates a major objection tied to that section and revision. Inconclusive and inapplicable results leave the proof state alone. The workbench stores the challenge evidence separately.
+
+An unpinned challenged draft moves to `previous`. Its objection remains in `pendingObjections`. The section and its dependents reopen. A pinned target retains its text and the objection. The correction writer can use the last draft after reopening. It needs accepted prerequisites free of blocking local objections.
+
+A correction uses a single writer and a fresh critic. The preview lives in `state.proof.correction` in the exported workbench. Its base hash covers the parsed proof excluding the preview itself. A second digest binds the proposed section, guidance, base and reviewed candidate. Application checks both, records the human edit, preserves prior drafts and invalidates the global verdict. Outstanding global objections carry forward. `nextPlanPhase` chooses `solve` if work remains or `verify` otherwise.
+
+A global verifier may submit examples with its findings. After local validation, `StageRunner` keeps those objections through synthesis even if a critic tries to clear them. When a section is rewritten, the reviewer must address the objection and the challenged wording must change. A human override stays in the ledger. The [regression tests](https://github.com/hammer/pi-math/blob/main/test/correction.test.ts) cover stale previews, quotation checks, locked evidence and the return to review.
+
+## Proof search experiments
+
+The [single-task runner](EVALUATION.md#compare-proof-search-strategies) saves `proof-search-v1` reports. The [fixed-plan runner](PROOF-PLANS.md) saves `proof-plan-v1` reports. Neither issues human approvals.
+
+The fixed-plan runner binds each accepted section to the plan, its reviewed candidate and the exact revisions of its dependencies. Two fresh reviewers see the assembled argument without local judgments. Reconciliation checks both reports against the assembled revision and replays claimed counterexamples. Offline grading repeats those checks. An [assisted run](PROOF-PLANS.md#correct-one-lemma-in-a-saved-experiment) also validates the source report before reusing unaffected branches. It records new calls in a separate report.
+
 ## Inference and objections
 
-For each stage, every generated or synthesized node receives `reviewers` separate critiques. Each synthesis sees complete parent artifacts and inherited objections, not just votes. A proposed resolution is retained for review; only independent reviewer dispositions remove inherited objections. Unknown disposition IDs are rejected. Target-scoped objections survive groups that did not sample their originating candidate; global proof verification conservatively retains every objection. Every artifact records its parents and reviews and is persisted separately from the current best result.
+In a proof tree, every generated or synthesized node receives `reviewers` separate critiques. Each synthesis sees complete parent artifacts and inherited objections. A proposed resolution requires explicit agreement from every reviewer. Unknown IDs fail validation. Target objections survive sampling across groups. Global verification carries all unresolved objections forward. Each reviewed artifact records its parents and reviews.
 
 The broker reserves a call and maximum output allocation before dispatch. Active workers share a semaphore; queued work is cancellable. Invalid JSON, incomplete provider output, timeout and budget exhaustion are errors, not empty successful artifacts. There is no hidden provider retry. A draft rejected by the response schema or by local validation is re-asked with the exact rejection reason, at most `maxSectionAttempts` times per stage slot; these retries are ordinary audited calls, and a persistently rejected draft ends the stage with the validator's error. Audit records contain the actual request, model identifier if returned, response or error, timestamps, and reported usage. The selected provider is trusted to honor its model contract; remote cancellation and cost reporting cannot be guaranteed by this extension.
 

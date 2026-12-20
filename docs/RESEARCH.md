@@ -52,6 +52,12 @@ The essential harness idea is an evolving mathematical environment: conjecturing
 5. **Mathematical dataset.** The six-row Euler fixture is hand-written educational data with rank/nullity features and explicit rank-nullity premises. It is not the paper's triangulation dataset. `demo.ts` supplies its candidate identities; `ablate.ts` actually enumerates candidate expressions. Neither is a claim to independently rediscover homology.
 6. **Human authority and resource limits.** Route/plan approval, acceptance, cancellation, budgets and branch-safe provenance adapt both systems to an interactive Pi user. Any proof/strategy judgment made by a model remains fallible.
 
+## Extensions tested with Pochi
+
+The [proof-plan comparison](PROOF-PLANS.md) asks whether giving a model explicit lemmas changes which proofs it finishes and which errors reviewers find. Each local critic checks an assigned task. The final coverage and challenge reviewers see the full argument without prior verdicts. Private reports support a separate [blind grading step](PROOF-PLANS.md#grade-the-assembled-proofs).
+
+The [geometry trial](POCHI-PLAN-TRIAL.md#assisted-follow-ups) exposed a shared reviewer error. The [interactive correction workflow](USAGE.md#test-and-repair-a-lemma) now preserves unaffected sections while a human inspects a replacement. The local checker can replay an encoded counterexample, including the interior-point and tied-weight cases. Whether the encoding matches the proof remains a mathematical judgment. These additions are Pi Math experiments. The trial results do not measure the effect of the later interactive commands.
+
 ## Pi sources and compatibility
 
 Read Pi's [extension](https://pi.dev/docs/latest/extensions), [SDK](https://pi.dev/docs/latest/sdk), and [package](https://pi.dev/docs/latest/packages) documentation, and checked the actual installed types/runtime of `@earendil-works/pi-coding-agent@0.85.1`. The moving documentation described APIs that differed from that package; the adapter uses its actual `modelRegistry.complete`, not an assumed streaming API. `test/integration.test.ts` imports Pi's real extension loader. Runtime peers use `*` as recommended for Pi packages, while development dependencies pin the tested version. Other releases require retesting.

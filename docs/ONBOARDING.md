@@ -1,6 +1,8 @@
 # Your first mathematical session
 
-Try the first two exercises with no model, API key or Lean installation. You will see what the software can check for itself. The last exercise uses model workers to write a draft you can check by hand.
+The [terminal demo](#check-a-supplied-identity) and [search in Pi](#search-for-a-statement-in-pi) work without a model, API key or Lean installation. For a model-assisted session, jump to the [induction proof](#review-an-induction-proof). You can also [replay a false lemma offline](VERIFY.md#replay-a-counterexample-offline).
+
+Run shell commands in a terminal. Enter commands beginning with `/` inside Pi, one at a time. Each worked proof shows one possible outcome. Check `/math status` before following the next step.
 
 ## Check a supplied identity
 
@@ -37,7 +39,7 @@ pi
 
 Add `.pi/math/` to your own project’s `.gitignore`. That directory holds local research records, including model prompts and responses when workers are used. This repository already ignores it.
 
-Commands beginning with `/` go **inside Pi**. Run `/math help` and then `/math example`. This uses the bundled data and a separate offline algebra checker. Your current dataset, proof, saved settings and Lean configuration stay untouched.
+Run `/math help` and then `/math example`. This uses the bundled data and a separate offline algebra checker. Your current dataset, proof, saved settings and Lean configuration stay untouched.
 
 | Round | What the search found | Why it matters |
 | --- | --- | --- |
@@ -56,13 +58,15 @@ To run the search on the current branch from a checkout, use the commands below.
 /math export
 ```
 
-`/math discover policy symbolic` changes just the search policy. Switch back with `/math discover policy model`. Loading a [settings file](USAGE.md#configuration-and-budgets) can also reset unrelated settings.
+`/math discover policy symbolic` changes just the search policy. Switch back with `/math discover policy model`. To write a proof about the last candidate, run `/math use-conjecture`. This starts a proof project with the premises from that round. [Choose a model](#choose-a-model) before running proof workers. See [how to format your own data](DATA.md).
 
 ## Review an induction proof
 
 You can read this example before choosing a provider. It shows one scripted run. Live models may propose another argument, split the plan differently or stop at a budget limit.
 
-If you already have an authenticated model selected in Pi, run `/math setup current-model --apply`. Otherwise [choose a model](#choose-a-model) below and return here. Run `/math profile single` and `/math doctor`. Check the worker destination carefully. Ordinary Pi messages use the separate parent model shown by `/model`.
+If you already have an authenticated model selected in Pi, preview `/math setup current-model` and apply it with `/math setup current-model --apply`. If you have already configured dedicated workers, keep that configuration. Otherwise [choose a model](#choose-a-model) below and return here.
+
+Run `/math profile single` and `/math doctor`. Check the worker destination carefully. Ordinary Pi messages use the separate parent model shown by `/model`.
 
 **Before the first run**, remember that workers receive the problem, relevant research context and drafts. Hosted providers can charge for calls. With `single`, a two-section proof and no retries took **14 calls** across three runs, including two calls that collected reusable observations. Each `/math run` or `/math step` starts a new budget. Human acceptance records a decision about a natural-language proof. It supplies no algebraic or Lean certificate.
 
@@ -102,7 +106,9 @@ After seven more calls the phase was `awaiting-acceptance`. Here is the mathemat
 >
 > **Induction step.** Suppose k ≥ 1 is an integer and S(k) = k². By the indexing formula, S(k+1) = S(k) + 2(k+1) − 1 = k² + 2k + 1 = (k+1)². The base case and induction give S(n) = n² for all integers n ≥ 1.
 
-Try k = 1. The step adds 3 to 1, giving 4. For arbitrary k the next addend is 2k+1. Read the actual draft for both facts. The review cone highlights assumptions, definitions, important claims and current disputes. Resolve any serious objections or disputes before accepting. Use your own reason if you agree.
+Try k = 1. The step adds 3 to 1, giving 4. For arbitrary k the next addend is 2k+1. Read the actual draft for both facts. The review cone highlights the assumptions, definitions and disputed claims that support the conclusion.
+
+If you see a gap, [challenge or edit the step](#challenge-or-edit-a-step) before accepting. When you have checked the argument and resolved any serious objections and disputes, give your own reason for acceptance.
 
 ```text
 /math accept I checked the indexing and the induction from n=1 for every positive integer.
@@ -111,11 +117,31 @@ Try k = 1. The step adds 3 to 1, giving 4. For arbitrary k the next addend is 2k
 
 ### Challenge or edit a step
 
-- If the step skips the indexing argument, try `/math object add major section step Justify the last addend`. Replace `step` with your own section ID. A serious section objection reopens the section and its dependents. A plain response records an argument and leaves the objection open. A reviewer can discharge it, or you can explicitly record `/math object override <id> <reason>` after checking the mathematics.
-- Use `/math edit section base --file @"my notes.md"` to supply a complete section from the project. Run `/math export --blueprint` first for a template bound to the version you reviewed. Edits at `awaiting-plan` still need `/math approve <reason>`. If all sections are complete, approval advances directly to verification.
-- If the route fails, use `/math reexplore <reason>`. For a blocked section, inspect `/math show section <id>` and use `/math edit steer <id> <guidance>`. Use `/math cancel` to stop active work. See [co-authoring, theory reuse and budgets](USAGE.md) for details.
+Suppose the draft jumps from `S(k) = k²` to `S(k+1) = (k+1)²`. You can ask for the missing calculation without replacing the draft. Substitute your own section ID from `/math show plan`.
 
-Pi 0.85.1 may leave a session transcript unwritten until the first ordinary assistant reply. Recover checkpoints with `/math sessions` and `/math restore <hash>`. Keep `.pi/math/` with the Pi session.
+```text
+/math show section step
+/math correct step Derive the next odd term from the formula for the j-th term. Show the algebra.
+/math correct step --show
+```
+
+This costs two model calls for the proposal and critique. Inspect the argument. Does it explain why the next addend is `2(k+1)−1`? Has it kept the original assumptions? Give more guidance to refine the preview, or drop it with `/math correct step --discard`. If the review is clear and you agree, apply it.
+
+```text
+/math correct step --apply
+/math run
+/math status
+```
+
+The correction preserves independent sections. Dependents and the whole proof need review again. Use [the acceptance checks](#read-the-entire-draft-before-accepting) on the new draft.
+
+| If you need to… | Try… |
+| --- | --- |
+| Test a suspected false inference | `/math challenge step` asks a fresh worker for an example. A [check from a file](USAGE.md#test-and-repair-a-lemma) runs offline. A checked violation reopens work immediately. |
+| Record a gap without calling a model | `/math object add --section step Justify the last addend`. This opens a major objection and reopens the section and its dependents. |
+| Supply the proof yourself | Run `/math export --blueprint` for a revision-bound template. Import it with `/math edit section step --file @"my notes.md"`. Human edits are pinned by default. |
+| Guide an attempt before a draft exists | `/math edit steer step <guidance>` attaches a note for the next writer. |
+| Pause and come back later | `/math cancel` stops active calls. Use [sessions and recovery](USAGE.md#sessions-and-recovery) to return to a saved branch. |
 
 ### When a route returns to exploration
 
@@ -151,7 +177,7 @@ If only small examples were supplied, save the partial project and give one conc
 
 Re-exploration archives the route and records your guidance. It preserves the round count. Use `/math retry <reason>` for blocked section work after a plan exists. If no strategy was saved, check the last interruption in `/math status` and the [troubleshooting table](USAGE.md#troubleshoot-a-proof-session).
 
-**To pause**, export again and open `research.md` to read the current phase. An export preserves work at any phase. Only `accepted` records final human acceptance. In a fresh Pi session in the same project, run `/math sessions`, choose the matching target and phase, then run `/math restore <hash>` with the listed checkpoint prefix. Finish with `/math status`. These recovery commands run offline.
+You can export at any phase. Only `accepted` records final human acceptance. See [how to resume from a checkpoint](USAGE.md#sessions-and-recovery).
 
 ## Choose a model
 
@@ -162,6 +188,8 @@ Re-exploration archives the route and records your guidance. It preserves the ro
 | You have a roughly 16 GB machine | Consider gpt-oss 20B in Ollama (`local-small`) | Check available memory first; its card describes 16 GB deployment, but other applications/context need space |
 | You prefer a graphical model manager | Unsloth Qwen3.8 in LM Studio (`local-lmstudio`) | Follow the [LM Studio recipe](LOCAL-MODELS.md#lm-studio) |
 | You want Bonsai, a specific Unsloth quantization, or ds4 | [Advanced local guide](LOCAL-MODELS.md) | A compatible runtime and a measured memory budget |
+
+For a private FM-Pochi server, follow [the custom vLLM setup](LOCAL-MODELS.md#fm-pochi-on-vllm). The built-in `local-vllm` preset uses a different model.
 
 These are starting points. See the [dated recommendations](MODELS.md) and [validation record](ONBOARDING-VALIDATION.md) for the limits of the testing. Setup saves project defaults in `.pi/math/settings.json`. Review the worker destination in `/math doctor` before returning to [the induction proof](#review-an-induction-proof).
 
@@ -254,7 +282,7 @@ Hosted requests may incur charges. It asks for a small calculation and criticism
 | Invalid JSON / schema rejected | Check the chat template and reasoning parser. Keep `structuredOutput: "prompt"` for initial setup; native schema support is opt-in and server-specific. |
 | Context estimate exceeded | Narrow the problem or configure a larger actual server context and matching metadata. The diagnostic uses a conservative byte estimate, so it can reject some inputs that a tokenizer would fit. |
 | Doctor warns the parent is remote | Select your local model in `/model` before ordinary conversation. `/math` commands invoke configured workers directly. |
-| A mathematically false proof looks convincing | Keep the objection; test examples and hypotheses yourself. Use the [evaluation guide](EVALUATION.md) to compare this model with alternatives. |
+| A mathematically false proof looks convincing | [Test a specific step](USAGE.md#test-and-repair-a-lemma) and check the hypotheses yourself. See [a case that fooled both reviewers](POCHI-PLAN-TRIAL.md#assisted-follow-ups). |
 
 ## A few words you will encounter
 

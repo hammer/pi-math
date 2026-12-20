@@ -2,7 +2,7 @@
 
 ## Dataset schema
 
-Use [euler-data.json](../examples/euler-data.json) as a complete example. A dataset has:
+Use [euler-data.json](../examples/euler-data.json) as a complete example. For a challenge to a proof step, use a [counterexample file](USAGE.md#what-the-checker-verifies) instead of a dataset.
 
 | Field | Meaning and bounds |
 | --- | --- |
@@ -18,16 +18,21 @@ Weight zero omits a row from a feature spotter's context. The scaffolder receive
 
 ## Expression grammar
 
-| Mathematical syntax | JSON AST |
+Replace `A` and `B` with integer expression objects and `P` and `Q` with Boolean ones. For a complete nested expression see the [square-root test](../examples/proof-search/square-root.json).
+
+| Mathematical syntax | Expression template |
 | --- | --- |
 | Integer 2 | `{"kind":"int","value":2}` |
 | Variable V | `{"kind":"var","name":"V"}` |
 | ¬P | `{"kind":"not","arg":P}` |
-| A + B / A − B / A × B | `{"kind":"add"|"sub"|"mul","left":A,"right":B}` |
+| A + B | `{"kind":"add","left":A,"right":B}` |
+| A − B | `{"kind":"sub","left":A,"right":B}` |
+| A × B | `{"kind":"mul","left":A,"right":B}` |
 | A = B | `{"kind":"eq","left":A,"right":B}` |
-| P ∧ Q / P ⇒ Q | `{"kind":"and"|"implies","left":P,"right":Q}` |
+| P ∧ Q | `{"kind":"and","left":P,"right":Q}` |
+| P ⇒ Q | `{"kind":"implies","left":P,"right":Q}` |
 
-The alternatives shown with `|` are explanatory notation, not literal JSON. Actual objects use exactly one `kind`. Expressions are bounded to 127 nodes and depth 20. Arithmetic/equality require integer operands; logical connectives require Boolean operands. Conjectures and premises must be Boolean. No JavaScript or shell fragments are evaluated.
+Each expression is limited to 127 nodes and depth 20. Conjectures and premises must be Boolean. The checker evaluates only these data structures. Discovery rounds can also reference promoted definitions by name, for example `{"kind":"def","name":"chi"}` when `chi` has been defined.
 
 A feature spotter returns atomic propositions and optional proposed definitions. The scaffolder can use only the assigned atom IDs with `and`, `implies` or `not`; it cannot invent a new atom during combination. Final expressions receive the same size/type checks as imported ones.
 
@@ -36,6 +41,7 @@ A feature spotter returns atomic propositions and optional proposed definitions.
 | Evidence | What it establishes |
 | --- | --- |
 | Model review | A recorded model judgment with explicit objections. It may be wrong or share another worker's mistakes. |
+| [Section counterexample](USAGE.md#test-and-repair-a-lemma) | A local calculation found a violation of an encoded claim tied to a quote. Check whether the encoding reflects the proof and its hypotheses. |
 | Exact empirical check | Truth values on all supplied rows satisfying the premises, with exact counterexample IDs. A finite sample does not establish a theorem. |
 | `certified` | The independent algebra checker verified a linear-combination certificate for the exact AST under the exact premises. |
 | `lean-checked` | The configured Lean process accepted the deterministic translated goal and produced an allowed axiom report. The compiler/project are trusted. |
@@ -49,7 +55,7 @@ Certificates bind the complete statement and premise arrays by SHA-256, includin
 
 ## Recheck a discovery round
 
-The session total counts direct `math_check` calls. Discovery runs a prover once per completed round and reports that count separately. A certified round can still fail the search filters.
+The session evidence count includes direct `math_check` calls and `/math challenge` results, including inconclusive searches. Discovery runs a prover once per completed round and reports that count separately. A certified round can still fail the search filters.
 
 `/math export` writes `certificate-round-N.json` for each algebraically certified round, using one-based round numbers. The file includes `features`, `expression`, `premises`, `certificate` and the `definitions` needed by that expression or its premises. The [standalone verifier](VERIFY.md#verify-an-exported-discovery-round) validates the definition environment and recomputes the algebra with it. The statement and premise hashes cover the expression trees. Check the meanings of the supplied definitions separately.
 
@@ -61,8 +67,8 @@ Features `V,E,F` describe counts; `r1,n1,r2,n2` give the supplied ranks/nullitie
 
 The supplied corrected identity is
 
-\[
+$$
 V-E+F=(V-r_1)-(n_1-r_2)+n_2.
-\]
+$$
 
 It follows algebraically from the two premises; the example obtains and independently verifies coefficient weights `1` and `−1`. Interpreting the right-hand terms as homological dimensions requires the relevant chain-complex facts; those are not proved by this integer certificate. The fixture is educational, not a generated corpus of independently validated triangulations.

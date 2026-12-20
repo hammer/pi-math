@@ -69,6 +69,11 @@ Every enclosing ball covers these vertices, so its squared radius is at least th
 
 ## Quick checks on proposed arguments
 
+The [local checker](USAGE.md#what-the-checker-verifies) can replay the first two examples against a matching draft. Check the hypotheses and the exact quote before using either file.
+
+- **Contact set.** In `{−1, 0, 1}` the center alone is a smallest support drawn from the whole set. It lies inside the ball. Choose a support from the contacts before using their common radius. [Interior example](../examples/proof-search/interior.json)
+- **Tied ratios.** Put equal weights on the four points $(1,0),(0,1),(-1,0),(0,-1)$. Subtracting a suitable multiple of $(1,-1,1,-1)$ eliminates two weights simultaneously. Minimality requires only that at least one disappears. [Tie example](../examples/proof-search/tied-weights.json)
+
 - The set $\{(-1,0),(1,0),(0,1/2)\}$ spans the plane. The two endpoints force radius at least one, and the unit disk covers all three points. A two-point support does not imply that the entire set lies on a line.
 - Replace $(0,1/2)$ by $(0,1)$. All three points are now on the boundary. The vertical coordinate forces the third point to have weight zero in any convex combination representing the center. Choose a minimal support before requiring all its weights to be positive.
 - For $S=\{-1,1\}$, the maximum distance function is $1+|c|$. It fails to be differentiable at the minimizing center.

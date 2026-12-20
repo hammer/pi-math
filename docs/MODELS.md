@@ -1,6 +1,6 @@
 # Model choices and settings
 
-The **2026-09-19** [preset manifest](../examples/providers/manifest.json) records identities, licenses, Pi version, runtime revision where pinned, sources and validation status. Start with [onboarding](ONBOARDING.md). The built-in recipes still need live validation. A [separate Pochi experiment](ONBOARDING-VALIDATION.md#december-2026-pochi-field-test) exercised a custom configuration.
+The **2026-09-19** [preset manifest](../examples/providers/manifest.json) records identities, licenses, Pi version, runtime revision where pinned, sources and validation status. Start with [onboarding](ONBOARDING.md). The built-in recipes still need live validation. FM-Pochi used a [custom vLLM configuration](LOCAL-MODELS.md#fm-pochi-on-vllm) in [three sets of experiments](README.md#what-happened-in-the-pochi-trials).
 
 ## Which models are worth evaluating?
 
@@ -11,6 +11,7 @@ The **2026-09-19** [preset manifest](../examples/providers/manifest.json) record
 | Different family for generation or criticism | Kimi K3 / `hosted-kimi` | A strong reasoning candidate with explicit mandatory-thinking controls |
 | Practical local starting point | Qwen3.8 27B / `local-ollama`, `local-unsloth`, `local-lmstudio` | Apache-2.0 weights and several local distributions |
 | Lower-memory baseline | gpt-oss 20B / `local-small` | Documented 16 GB deployment and supported local packaging |
+| Specialist proof drafting and review | FM-Pochi-32B-IMO26 / [custom settings](LOCAL-MODELS.md#fm-pochi-on-vllm) | Tested on one and eight H200s. [Both reviewers missed a geometry error](POCHI-PLAN-TRIAL.md#assisted-follow-ups). Keep independent checks. |
 | Experimental low-bit alternative | PrismML Bonsai / `local-bonsai`, `local-bonsai-1bit` | Much smaller deployed weights; compare proof errors at the exact precision |
 | Large-memory specialized engine | DeepSeek V4 Flash in ds4 / `local-ds4` | Upstream documents a Pi integration; use engine-specific weights |
 
@@ -82,6 +83,6 @@ Inherited `samplingParams` are restricted to finite numeric sampling fields. Fin
 
 ## Breadth, effort, and evaluation are separate choices
 
-Onboarding uses widths `[1]` with one reviewer; the old compact profile `[4,2,1]` still exists and uses 14 calls per stage. A model change does not justify a wider tree or a higher output budget automatically. Each `/math run` or `/math step` has its own reservations. Read [budget semantics](USAGE.md#configuration-and-budgets).
+Setup uses widths `[1]` with one reviewer. The compact profile `[4,2,1]` uses 14 calls per stage with one reviewer. A [correction preview](USAGE.md#test-and-repair-a-lemma) always uses one draft and one critique. A model change does not justify a wider tree or a higher output budget automatically. Each `/math run` or `/math step` has its own reservations. Read [budget semantics](USAGE.md#configuration-and-budgets).
 
 To compare families, first run the same [evaluation tasks](EVALUATION.md) at matched output caps and record actual tokens, latency, and any provider cost estimates. Then try a separate quality-oriented track with deliberately larger caps. A mixed-family critic may make different errors, but independence is a hypothesis to measure. Add a model override such as `"critic": {"provider":"openrouter","id":"moonshotai/kimi-k3"}` only after setting up that provider/model and its matching generation settings. Local-only mode rejects remote role overrides.

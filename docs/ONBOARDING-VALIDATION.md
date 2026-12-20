@@ -61,6 +61,10 @@ On **2026-12-19**, an agent ran three interactive Pi sessions at [`7c76174`](htt
 
 All three checkpoints reloaded. Their exported audit records and artifacts matched the stored objects. The [separate comparison](EVALUATION.md#score-a-proof-one-claim-at-a-time) added three direct proof calls and two fresh reviews. Token totals include failed requests recovered from private traces.
 
-No session reached route approval. These runs leave decomposition, final acceptance, independent human grading and autonomous parent tool use untested. They provide evidence for the custom Pochi setup only. The built-in `local-vllm` recipe uses different weights and hardware. The fixes motivated by this run have separate regression tests. See [issue #24](https://github.com/hammer/pi-math/issues/24) for methods and interventions.
+None of these three sessions reached route approval. They did not exercise decomposition, final acceptance, independent human grading or autonomous parent tool use. They provide evidence for the custom Pochi setup only. The built-in `local-vllm` recipe uses different weights and hardware. The fixes motivated by this run have separate regression tests. See [issue #24](https://github.com/hammer/pi-math/issues/24) for methods and interventions.
 
 **Offline follow-up, 2026-12-20.** Replaying final text, stop reasons and usage from all 34 requests through Pi's HTTP client and the updated adapter reproduced the server totals of 87,159 input and 407,414 generated tokens. All four length stops remained errors. The updated status and route views loaded the three saved workbenches. This replay checks accounting and compatibility. The effect of the changed prompts and schemas on live model answers remains unmeasured.
+
+## Subsequent proof experiments
+
+The [longer single-H200 runs](POCHI-GEOMETRY.md) and [eight-H200 comparison](POCHI-PLAN-TRIAL.md) used separate command-line experiments. They tested whole-proof search, fixed plans and two fresh reviewers. The assisted corrections used a private controller during the trial. The [interactive correction commands](USAGE.md#test-and-repair-a-lemma) have since been checked with scripted workers and the [counterexample calculations](VERIFY.md#replay-a-counterexample-offline) replayed locally. These results leave live end-to-end validation of the current interactive commands open.

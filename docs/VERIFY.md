@@ -2,11 +2,12 @@
 
 ## Fresh checkout
 
-Use Node 22.19+; CI runs Node 22.19 and 24. From the repository root:
+Use Node 22.19 or later. CI runs Node 22.19 and 24. Run these commands from the repository root.
 
 ```sh
 npm ci --ignore-scripts
 npm run check
+python3 -B test/pochi_test.py
 npm run demo
 npm run verify:certificate -- test-output/demo/certificate.json
 npm run ablate
@@ -15,7 +16,7 @@ npm run replicate:discovery
 npm pack --dry-run
 ```
 
-The lockfile fixes the development/runtime dependency graph. `--ignore-scripts` avoids unnecessary install hooks. No model credentials or Lean installation are required for these checks. The test runner is Node's built-in test runner with `tsx` as a TypeScript import hook. CI uploads example output for inspection.
+The optional Pochi launcher tests use Python 3.11 or later on Linux and run without a GPU. The lockfile fixes the Node dependency graph. `--ignore-scripts` avoids unnecessary install hooks. No model credentials or Lean installation are required for these checks. The test runner is Node's built-in test runner with `tsx` as a TypeScript import hook. CI uploads example output for inspection.
 
 This checkout includes [demo evidence](evidence/demo.json), its [independently verifiable certificate](evidence/certificate.json), and the [complete ablation trajectories](evidence/ablations.json). A repeated local ablation matched byte-for-byte. Run `npm run verify:certificate -- docs/evidence/certificate.json` to check the committed certificate directly.
 
@@ -26,6 +27,8 @@ This checkout includes [demo evidence](evidence/demo.json), its [independently v
 | State and graphs | Cycles, missing dependencies, duplicate IDs, disconnected proof conclusions, transitive invalidation, preserved independent work, strict JSON, corruption, symlinks and path traversal |
 | Inference | Parallel reservation races, output limits, malformed output, a provider that ignores cancellation, queued cancellation, independent seeded subset sampling, fatal minority objections, explicit reviewer dispositions |
 | Proof workflow | Route/plan/final human gates, unstable readiness, local retry, global repair, branch checkpoint replay and target amendment |
+| [Interactive correction](https://github.com/hammer/pi-math/blob/main/test/correction.test.ts) | Checked integer and geometry examples, stale and pinned sections, restored previews, unchanged challenged steps and synthesis that tries to dismiss evidence |
+| [Proof plans](https://github.com/hammer/pi-math/blob/main/test/decomposition.test.ts) | Dependency scheduling, retained branches, malformed or stale reviews, withheld judgments, selective repair and blind grading |
 | Discovery | Exact empirical counterexamples; 100 seeded linear certificate cases and tampering; AST types/bounds; vacuity, known premises and tautologies; skeptical updates; failed proof feedback and ablations; stale certificates |
 | External execution | Actual subprocess success/failure, missing executable, output cap, cancellation and timeout; deterministic Lean source and axiom-report validation |
 | Model onboarding | Every preset loaded by Pi and sent through its real HTTP client to a mock server; reasoning/numeric controls, serialized cap/tool/model guards, streaming and error responses, disconnects/timeouts, setup merges/backups, custom agent directory, diagnostic probes, old settings, and generated examples |
@@ -33,6 +36,26 @@ This checkout includes [demo evidence](evidence/demo.json), its [independently v
 | Pi integration | Real published extension loader and registration; command/tool schemas; branch restoration; initialization race; registry adapter contract; portable exports; actual symbolic-policy round |
 
 Read the tests alongside `docs/ADVERSARIAL-PLAN-REVIEW.md`. Scripted workers deliberately return controlled failures to check harness transitions. They are not substitutes for testing live mathematical reasoning. Optional `npm run test:coverage` produces line/branch coverage; coverage percentages alone do not establish correctness.
+
+## Replay a counterexample offline
+
+Run this from the checkout after installing dependencies. It uses the same checker as `/math challenge <id> --file @example.json`. No Pi session, model, private trace or GPU is needed.
+
+```sh
+node --import tsx --input-type=module <<'JS'
+import { readFileSync } from "node:fs";
+import { checkExample } from "./src/counterexample.ts";
+
+const example = JSON.parse(readFileSync("examples/proof-search/square-root.json", "utf8"));
+const draft = "If x² = 1 then x = 1.";
+const result = checkExample(draft, example);
+console.log(result.outcome, result.detail);
+JS
+```
+
+Expect `counterexample` and `"x":-1`. The assignment satisfies the encoded premise and falsifies the conclusion. To test the quotation check, change only `draft` to `"If x² = 1 then x = 1 or x = −1."` and run it again. The checker should reject the stale quotation. It does not infer the meaning of the revised sentence.
+
+For geometry and reviewer regression tests, run `node --import tsx --test test/correction.test.ts test/decomposition.test.ts`. The [geometry cases](POCHI-PLAN-TRIAL.md#offline-replay-after-the-trial) cover tied weights, an interior point and a contact that cannot receive positive weight. Scripted reviewers also try to approve a refuted inference. The objection must survive.
 
 ## Independent mathematical review
 

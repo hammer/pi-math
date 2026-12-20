@@ -1,83 +1,141 @@
-# Testing a proof plan and two independent reviews
+# Evaluate a proof plan
 
-Use this experiment to ask whether smaller claims help a model finish a self-contained proof. It operates on a fixed task outside the interactive workbench. A returned proof is a candidate for grading. It carries no route, plan or human acceptance decision.
+Use `npm run evaluate:plan` to test a fixed decomposition outside Pi. Give each lemma a precise task, let independent sections run concurrently and send the assembled proof to two fresh reviewers. A returned proof is a candidate for grading. The experiment cannot approve a route, change a Pi session or record human acceptance.
 
-See the [first Pochi trial](POCHI-PLAN-TRIAL.md) for the mathematical results and the limitations of the two reviewers.
-
-## Protocol for the first Pochi trial
-
-Before generating any proofs, fix the [geometry task](../examples/proof-search/geometry.json) and [plan](../examples/proof-search/geometry-plan.json) from [#27](https://github.com/hammer/pi-math/issues/27). Include the [triangle-free graph task](../examples/proof-search/triangle-free.json) with a [separate plan](../examples/proof-search/triangle-free-plan.json) as a second problem. This additional problem was held out of the geometry prompt design. Its presence in pretraining is unknown. The agent transcribed the issue into explicit claims and supplied the second plan. Independent human planning time is unknown.
-
-1. Compare the current section critic with two fresh reviewers on **the same six fixed bodies**, once per body per reviewer. Each call has up to 56,000 generated tokens. Use both valid arguments, then four single changes that omit the support reduction, assert positivity on every contact, skip the simplex lower bound or disallow extra points. Inspect the reasons. Count a defect as located only when a reviewer describes the planted error. Record timeouts and invalid reports separately.
-2. Run one search for each pair of problem and strategy. Compare the [#26 repair search](EVALUATION.md#compare-proof-search-strategies) with decomposition using the same problem text, BF16 checkpoint, seed 1729, temperature 1, top-p 0.95 and concurrency four per search. Keep the existing selection temperature of 0.3. Share the server across trials. Wall times include contention. Stop at 80 minutes, 14 calls or 1,648,000 reserved output tokens per search. The decomposition gets five drafts and five reviews, at most one repair with fresh review, and two final checks. Allow up to 128,000 tokens for local calls and 56,000 for final checks or ballots. Do not retry truncated ballots or add calls outside the budget.
-3. Grade complete bodies without strategy, confidence, reviews or rank. Keep the controls separate. Report incomplete searches and abstentions, including a correct proof that was rejected. Preserve all attempts when a service fails. Clearly identify any follow-up with hints or changes to the protocol. Treat a single repetition as exploratory.
+| Starting point | Use |
+| --- | --- |
+| A draft in your current Pi session | [`/math challenge` and `/math correct`](USAGE.md#test-and-repair-a-lemma) |
+| One problem without a prescribed decomposition | [`evaluate:search`](EVALUATION.md#compare-proof-search-strategies) |
+| A theorem split into lemmas | [Preview a fixed plan](#run-locally) |
+| A private report from a previous plan run | [Correct one lemma](#correct-one-lemma-in-a-saved-experiment) |
+| A known proof or planted error | [Test the reviewers](#test-the-reviewers) |
 
 ## Run locally
 
-Preview from the repository root after installing dependencies. No model is contacted by a preview.
+From the checkout after `npm ci --ignore-scripts`, preview the [minimum enclosing ball](../examples/proof-search/geometry-plan.json) or [triangle-free graph](../examples/proof-search/triangle-free-plan.json) plan. These commands use the long Pochi settings to calculate budgets. They require no model, server or credentials.
 
 ```sh
 npm run evaluate:plan -- --settings examples/pochi/long-search.json
-npm run evaluate:plan -- --settings examples/pochi/long-search.json --control missing
-npm run evaluate:plan -- --settings examples/pochi/long-search.json --plan examples/proof-search/triangle-free-plan.json
+npm run evaluate:plan -- --settings examples/pochi/long-search.json \
+  --plan examples/proof-search/triangle-free-plan.json
 ```
 
-Inspect the statement, background, setting and cases in the JSON plan before a live run. Record the preview fingerprint. Each obligation has exactly one owner, every dependency names a section and all sections contribute to the conclusion. These structural checks cannot tell whether the plan covers all of the mathematics.
+Look for `"live":false`. Save the `fingerprint` of the plan you reviewed. With the bundled five-section plans and [long profile](../examples/pochi/long-search.json), the preview gives these limits.
 
-Supply a [configured private endpoint](LOCAL-MODELS.md#fm-pochi-on-vllm) and use a new output path. The registration, actual server context and worker limits must agree. A long-context run can incur substantial charges. The CLI deadline stops requests, while infrastructure shutdown remains separate.
+| Work | Calls | Reserved output tokens |
+| --- | ---: | ---: |
+| Five writers, five local critics and two final reviews | 12 | 1,392,000 |
+| Same run with one additional draft and critique | 14 | 1,648,000 |
+| One reviewer control | 3 | 168,000 |
+
+These are reservations for completing the work. Early failures can use fewer calls. Reasoning shares each output allowance. The default deadline is 80 minutes, including time waiting for workers. The worker timeout also applies. Neither deadline shuts down rented infrastructure.
+
+### Read the plan
+
+The [geometry plan](../examples/proof-search/geometry-plan.json) separates the list of required claims from the assignment of each claim to a section. An arrow means the later section may use the earlier result.
+
+```mermaid
+flowchart LR
+  A["A · Center and contacts"] --> B["B · Reduce support"]
+  A --> C["C · Upper bound and necessity"]
+  B --> C
+  C --> E["E · Combine directions and handle zero diameter"]
+  D["D · Converse"] --> E
+```
+
+A and D can start together. B can start as soon as A clears review. Correcting B reopens C and E and preserves A and D, provided no other concerns remain. In the [guided version](../examples/proof-search/geometry-guided-plan.json), C proves a conditional statement independently. Only E depends on B.
+
+To make your own plan, copy a bundled JSON file. State the original problem in `target.problem`, permitted results in `background` and common notation in `setting`. Each obligation needs exactly one owner. Use up to five sections, keep the graph acyclic and make every section contribute to `conclusionId`. Check the inventory yourself. A valid graph can still omit an equality case.
+
+### Run with a model
+
+**The following commands send private mathematical text to workers and may incur charges.** Configure a default worker and a matching Pi registry. For Pochi, [match the server, registry and worker limits](LOCAL-MODELS.md#allow-more-reasoning-time) first. Use fresh output paths. Keep reports private.
+
+Set `PLAN_HASH` to the geometry fingerprint from the preview and `MODEL_AND_HARDWARE` to a description of your checkpoint, runtime and machine. Use your own settings file in place of `examples/pochi/long-search.json` if needed, and preview with those settings first.
 
 ```sh
-npm run evaluate:plan -- --settings private/math.json --expect-hash "$PLAN_HASH" \
-  --live --label "$MODEL_AND_HARDWARE" --out test-output/planned.json
-npm run evaluate:search -- --settings private/math.json --variant repair --seconds 4800 \
-  --live --label "$MODEL_AND_HARDWARE" --out test-output/repair.json
-npm run grade:search -- --out test-output/blind.json test-output/planned.json test-output/repair.json
-npm run grade:search -- --grades test-output/graded.json test-output/planned.json test-output/repair.json
+npm run evaluate:plan -- --settings examples/pochi/long-search.json \
+  --expect-hash "$PLAN_HASH" --live --label "$MODEL_AND_HARDWARE" \
+  --out test-output/planned.json
 ```
 
-Use `--planning-minutes N` when that time is known. For the fixed geometry reviews, add one of `--control correct`, `alternative`, `missing`, `positivity`, `converse` or `extras` to the plan command. Use a different filename for each. The three workers receive the same proof text. The baseline uses the existing section critic. Neither blind reviewer receives a control label, expected verdict, previous judgment or objection ledger. The proof generator receives no control bodies.
-
-On a four-slot server, run one control at a time. Each control can occupy three slots. The concurrency limit applies to one process. Launching all six together can leave requests waiting long enough to lose their connections before the first token, even with an hour-long worker timeout.
+Supply `--planning-minutes N` when that time is known. Check the status and reason in the private report. For a matched comparison on the same task, run the [whole-proof repair strategy](EVALUATION.md#compare-proof-search-strategies) with the same deadline and no length retry.
 
 ```sh
-for control in correct alternative missing positivity converse extras
-do
-  npm run evaluate:plan -- --control "$control" --settings private/math.json \
-    --expect-hash "$PLAN_HASH" --live --label "$MODEL_AND_HARDWARE" \
-    --out "test-output/control-$control.json" || break
-done
-npm run grade:controls -- test-output/control-*.json
+npm run evaluate:search -- --settings examples/pochi/long-search.json \
+  --variant repair --seconds 4800 --live --label "$MODEL_AND_HARDWARE" \
+  --out test-output/repair.json
 ```
 
-Check that all six reports finished. The summary distinguishes an invalid check from a rejection and shows how each blind reviewer marked the planted obligation. Inspect the underlying reasons before crediting a detection. A failed connection still leaves completed reports and the audit trail in the private output. Retain the original if you repeat a failed experiment.
+For the graph comparison, pass `--plan examples/proof-search/triangle-free-plan.json` and the corresponding fingerprint to the plan runner. Pass `--task examples/proof-search/triangle-free.json` to the search runner. Give both new output paths.
 
-Two optional follow-ups come from the [trial](POCHI-PLAN-TRIAL.md). Keep their results separate.
+## How a decision is made
 
-- `--control interior` chooses a smallest support from the whole set and then claims each selected point is a contact. Test it on the origin and the two endpoints of a unit interval centered at zero.
-- `--plan examples/proof-search/geometry-guided-plan.json` gives more specific hints. Four independent lemmas develop the contact set, support reduction, weighted bound and converse. E must check all four hypotheses when it assembles the proof. Editing B now reopens only E because C proves a conditional statement about any suitable vectors.
+1. **Local review.** Each writer receives the assigned claims, assumptions and statements of completed prerequisites. A local critic checks the argument and whether every use of a prerequisite is justified. A failed section can receive one repair with fresh review, shared across the whole run.
+2. **Whole-proof review.** Both reviewers read the same assembled argument, original task and required claims. Coverage reconstructs each implication. Challenge looks for counterexamples, boundary cases and incorrect uses of lemmas. Neither sees the other judgment, local verdicts or objection ledger.
+3. **Reconciliation.** Pi Math checks the report against the exact section revisions and replays any supplied [counterexamples](USAGE.md#what-the-checker-verifies). A checked violation blocks release even if every finding says `proved`. An unreproducible refutation invalidates the review. Missing, stale or incomplete reviews and unresolved serious objections also block release.
 
-Give a grader only the blind file. Fill in `correct` and `reason` for every body in a separate copy. A grader may infer the approach from the exposition. An abstention before assembly contributes no complete proof to grade. A candidate rejected after assembly remains in the packet. Report false approvals, excluded correct drafts and abstentions separately. The server logs and full JSON reports may contain private mathematics. Keep them out of version control.
+`returned` means the proof cleared both reviews. `abstained` means the runner withheld a proof, possibly before assembly. For `error` inspect the failure and partial records. Two calls to the same model can share a mistake, as the [Pochi trial](POCHI-PLAN-TRIAL.md#assisted-follow-ups) illustrates.
 
 ## Correct one lemma in a saved experiment
 
-For an active Pi session use [the interactive preview](USAGE.md#test-and-repair-a-lemma). For a completed or abstained plan experiment, start a separate assisted run from the private report. The following preview assumes B has a draft. Use the actual section ID from your report.
+Use a finished `proof-plan-v1` report from a regular plan run, including an abstention with a draft. The source must have a draft for the section you name. A Pi `research.json` export, a blind grading packet and a control report are different formats.
 
 ```sh
 npm run evaluate:plan -- --from test-output/planned.json --correct B \
   --guidance "Use a minimal support among contacts. Allow ties in the minimum ratio." \
-  --settings private/math.json
+  --settings examples/pochi/long-search.json
 ```
 
-To attach a concrete test, add `--example examples/proof-search/tied-weights.json`. The bundled [tie](../examples/proof-search/tied-weights.json) and [interior](../examples/proof-search/interior.json) examples quote specific steps from the Pochi trial. Adapt a copy to your actual text and check the hypotheses first. An absent quote or an example that fails to refute the encoded claim stops the revision before inference.
+This is an offline preview. It validates the source and lists `retained` sections and the budget for new calls. To attach a counterexample, add `--example examples/proof-search/tied-weights.json`. The [tie](../examples/proof-search/tied-weights.json) and [interior](../examples/proof-search/interior.json) files quote specific Pochi drafts. Adapt a copy to your claim. An absent quote or a test that fails to refute the encoded claim stops the revision before inference.
 
-The preview checks the frozen plan, section reviews and dependency revisions. It reports which sections can be reused, the counterexample calculation if supplied, and the budget for new work. To proceed, append `--live --label "$MODEL_AND_HARDWARE" --out test-output/assisted.json`. Keep the original report. The new one records its source hash, guidance, example, retained sections and new calls. Use `--plan` or `--expect-hash` to check against a separately frozen plan.
+To proceed, append `--live --label "$MODEL_AND_HARDWARE" --out test-output/assisted.json`. The writer receives the previous draft, guidance and relevant objections. The runner also revisits dependents, unfinished work and sections implicated in global objections. It repeats both final reviews without exposing your intervention history.
 
-The writer sees the previous draft, guidance and relevant objections. A fresh critic must assess the replacement. Dependents, unfinished work and sections implicated in global dissent also need fresh review. The two final reviewers see the new assembled proof without the intervention history. The grading summary marks the run `assisted`. Keep it separate from the original comparison.
+Keep the original report. The new report records a source hash, guidance, any example, retained sections and new calls. The grader labels it `assisted`. Keep these results separate from the original comparison. [See how the saved Pochi drafts behaved](POCHI-PLAN-TRIAL.md#offline-replay-after-the-trial).
 
-## How a decision is made
+## Grade the assembled proofs
 
-In the geometry plan, A locates a center, B reduces the support and C proves the upper bound and necessity. D proves the converse independently. E combines C and D and covers zero diameter. Writers get the assigned claims, approved assumptions and exact claims of completed dependencies. A repair also gets the prior text and outstanding issues. Editing B reopens C and E while preserving A and D.
+Create the blind packet locally. It contains the mathematical targets and proof bodies, which can themselves be private.
 
-The coverage reviewer checks every implication. The challenge reviewer looks for counterexamples, edge cases and invalid uses of earlier lemmas. Both must justify each finding with a location and reason. The ledger keeps both judgments. A missing, invalid or stale review, an unverified claim or an unresolved serious objection blocks a clean result. A clean pair still represents two samples from the same model when both use Pochi. Independent human grading is needed before drawing conclusions about correctness.
+```sh
+npm run grade:search -- --out test-output/blind.json test-output/planned.json test-output/repair.json
+```
 
-Both reports can include concrete [counterexamples](USAGE.md#what-the-checker-verifies). Pi Math checks their exact quotations and replays the calculations during evaluation and offline grading. A checked refutation blocks release even if every finding says `proved`. A purported refutation that cannot be reproduced makes that review invalid. A reviewer can still miss a flaw or encode the wrong implication.
+Give the grader only `blind.json`. Have them fill in `correct` and `reason` for each body in a separate copy called `graded.json`. Then score the same reports in the same order.
+
+```sh
+npm run grade:search -- --grades test-output/graded.json test-output/planned.json test-output/repair.json
+```
+
+An abstention before assembly contributes no complete plan proof to grade. A completed proof rejected by the reviewers remains in the packet. Count false approvals, correct drafts that were withheld and abstentions separately. A grader may recognize the approach from the exposition.
+
+## Test the reviewers
+
+Each [control](../examples/proof-search/controls.ts) gives the same proof text to the baseline section critic and both whole-proof reviewers. They receive no case name or expected verdict. Preview one with
+
+```sh
+npm run evaluate:plan -- --settings examples/pochi/long-search.json --control interior
+```
+
+The original six cases were `correct` and `alternative` (valid arguments), `missing` (unproved support reduction), `positivity` (positive weights on every contact), `converse` (unproved simplex radius) and `extras` (incorrectly excludes extra points). The later `interior` control selects a minimal support from the whole set and claims every chosen point is a contact. The set `{−1, 0, 1}` exposes the mistake.
+
+To reproduce the **six live controls**, use the same geometry fingerprint and label as above. Run one at a time on a four-slot server. Each can occupy three slots. Use a fresh directory to keep earlier results separate.
+
+```sh
+CONTROL_DIR=$(mktemp -d "$HOME/pi-math-controls.XXXXXXXX")
+for control in correct alternative missing positivity converse extras
+do
+  npm run evaluate:plan -- --control "$control" --settings examples/pochi/long-search.json \
+    --expect-hash "$PLAN_HASH" --live --label "$MODEL_AND_HARDWARE" \
+    --out "$CONTROL_DIR/$control.json" || break
+done
+npm run grade:controls -- "$CONTROL_DIR"/*.json
+```
+
+Check that all six reports finished. Count a detection only when the reviewer identifies the planted error. Read the reasons behind rejections and report invalid responses separately. Preserve partial reports if you repeat a failed run.
+
+## Protocol for the first Pochi trial
+
+The [trial report](POCHI-PLAN-TRIAL.md) records the results and deviations from [issue #27](https://github.com/hammer/pi-math/issues/27). An agent prepared both plans. The graph task was held out of geometry prompt design. Its presence in pretraining and independent human planning time are unknown.
+
+The matched searches used the same BF16 checkpoint, seed 1729, temperature 1, top-p 0.95 and concurrency four per search. Selection used temperature 0.3. The two strategies each received one attempt per task, up to 14 calls and 1,648,000 reserved output tokens over 80 minutes. Local calls allowed up to 128,000 tokens, final checks and ballots up to 56,000. Wall times include server contention. The assisted follow-ups used extra guidance and calls. Treat the comparison as exploratory.

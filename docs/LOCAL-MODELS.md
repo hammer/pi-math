@@ -1,6 +1,6 @@
 # Local models, quantization, and engines
 
-Start with the [beginner guide](ONBOARDING.md) for Ollama. The built-in recipes below were source-reviewed on **2026-09-19** and await hardware validation. The [Pochi example](#fm-pochi-on-vllm) has a separate [live test record](ONBOARDING-VALIDATION.md#december-2026-pochi-field-test).
+Start with the [beginner guide](ONBOARDING.md) for Ollama. The built-in recipes below were source-reviewed on **2026-09-19** and await hardware validation. For Pochi, [choose a client profile](#fm-pochi-on-vllm) or [preview the Nebius launcher](#benchmark-pochi-on-nebius).
 
 ## What should I try?
 
@@ -14,7 +14,7 @@ Start with the [beginner guide](ONBOARDING.md) for Ollama. The built-in recipes 
 | gpt-oss 20B | See distribution | Ollama / `local-small` | Its author documents 16 GB deployment; correct Harmony formatting is essential |
 | DeepSeek V4 Flash 0731, ds4 Q2 | About 81 GiB | DwarfStar / `local-ds4` | Start with upstream's 96/128 GB hardware guidance; very different from a laptop-sized model |
 | Qwen3.8 27B NVFP4 | See exact checkpoint | vLLM / `local-vllm` | Blackwell-specific advanced route; not interchangeable with GGUF |
-| [FM-Pochi-32B-IMO26](#fm-pochi-on-vllm), BF16 step 225 | One checkpoint subfolder | vLLM / custom example | Proof writing and criticism, tested on one H200 |
+| [FM-Pochi-32B-IMO26](#fm-pochi-on-vllm), BF16 step 225 | 60.60 GiB in the [target manifest](../examples/pochi/target-manifest.json) | vLLM / custom example | [Single-H200 search](POCHI-GEOMETRY.md) and [eight-H200 plan trial](POCHI-PLAN-TRIAL.md) |
 
 File sizes come from the [Unsloth file listing](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main), [Bonsai ternary card](https://huggingface.co/prism-ml/Ternary-Bonsai-27B-gguf), [binary card](https://huggingface.co/prism-ml/Bonsai-27B-gguf), and [ds4 model guide](https://github.com/antirez/ds4/blob/8db1d1d155cb0400a86a86b9c62d0defb3a6148b/docs/MODELS.md). GB and GiB are different units; the table retains the source's convention. These are not measured peak RAM numbers.
 
@@ -126,20 +126,31 @@ Apply `local-vllm` and run the probe. Native JSON-schema decoding also depends o
 
 ## FM-Pochi on vLLM
 
-Use this example if you already have a private, OpenAI-compatible Pochi endpoint. The built-in `local-vllm` preset targets Qwen NVFP4 on Blackwell. Pochi needs its own model entry and parser. The examples below reflect the [three-session field test](https://github.com/hammer/pi-math/issues/24), with a sample port and an environment variable for authentication.
+Pochi uses a custom provider. The `local-vllm` preset targets Qwen NVFP4 on Blackwell. Choose a row below and keep the server alias, Pi registry and worker settings together. These are example loopback ports. A private tunnel can connect the client to a remote host.
 
-**Match the server first.** The run used one H200, [FM-Pochi-32B-IMO26](https://huggingface.co/fieldsmodelorg/FM-Pochi-32B-IMO26/tree/f14030d3c65e1ed59e4e70477297053fc9a75151/opd-32b-bf16-step-225) in BF16, vLLM 0.25.1, the [authors' Olmo3Sink plugin](https://github.com/fieldsmodelorg/pochi-imo26/tree/463682bbf4137dac6366246ee7aefa1b0d0a4a68/vllm_patches), FlashAttention 3 and `--reasoning-parser deepseek_r1`. Confirm that the plugin loads and the model uses sink-aware attention. A responding endpoint alone cannot establish this. The served name was `fm-pochi-32b-imo26-225` with `--max-model-len 65536`. The parser separates the model's reasoning from the final JSON.
+| Goal | Pi registry and local port | Worker settings | Context / output per call | Concurrent calls |
+| --- | --- | --- | ---: | ---: |
+| [Interactive field test](ONBOARDING-VALIDATION.md#december-2026-pochi-field-test) | [models.json](../examples/pochi/models.json) · 8000 | [settings.json](../examples/pochi/settings.json) | 65,536 / 32,768 | 1 |
+| [Serving baseline](#prepare-a-baseline) | [benchmark-models.json](../examples/pochi/benchmark-models.json) · 8100 | [math.json](../examples/pochi/math.json) | 32,768 / 4,096 | 1 |
+| [Four-worker profile](#try-the-combined-profile) | [benchmark-models.json](../examples/pochi/benchmark-models.json) · 8100 | [optimized.json](../examples/pochi/optimized.json) | 32,768 / 4,096 | 4 |
+| [Long proof search](PROOF-PLANS.md#run-locally) | [Adjusted benchmark entry](#allow-more-reasoning-time) · 8100 | [long-search.json](../examples/pochi/long-search.json) | 262,144 / up to 128,000 | 4 |
 
-1. Provide the authenticated endpoint on loopback, for example through your private SSH tunnel. Set `POCHI_API_KEY` in the environment that launches Pi. Keep credentials outside the checkout.
-2. Back up Pi's `models.json` (normally `~/.pi/agent/models.json`). Merge the `pochi-private` entry from [the provider example](../examples/pochi/models.json) into its `providers` object. Keep existing providers and adjust port 8000 to your local port. If you change the served name, change it in both files.
-3. From the checkout, start Pi with `npm exec -- pi -e ./src/extension.ts`. Use `/model` to select the Pochi parent. Review [the worker example](../examples/pochi/settings.json) before loading it. It sets project defaults, including model discovery and Lean settings. In another project, copy the file into that project and adjust the path.
+All four profiles use [FM-Pochi-32B-IMO26 step 225](https://huggingface.co/fieldsmodelorg/FM-Pochi-32B-IMO26/tree/f14030d3c65e1ed59e4e70477297053fc9a75151/opd-32b-bf16-step-225) in BF16. The trials used vLLM 0.25.1, the [authors' Olmo3Sink plugin](https://github.com/fieldsmodelorg/pochi-imo26/tree/463682bbf4137dac6366246ee7aefa1b0d0a4a68/vllm_patches), FlashAttention 3 and `--reasoning-parser deepseek_r1`. Confirm that the plugin loads, sink-aware attention is active and the parser separates reasoning from final JSON. The provider files list zero token prices. GPU rental is billed separately.
+
+### Connect an interactive session
+
+These instructions use the first row and an existing authenticated endpoint. For the other rows use [the isolated benchmark profile](#send-bounded-requests).
+
+1. Make the server available on loopback. The example assumes `fm-pochi-32b-imo26-225` with `--max-model-len 65536`. Set `POCHI_API_KEY` in the environment launching Pi. Keep credentials outside the checkout.
+2. Back up Pi's `models.json`, normally in `~/.pi/agent/`. Merge the `pochi-private` entry from [the provider example](../examples/pochi/models.json) into `providers`. Keep existing entries. Adjust the local port if needed. If the served name differs, update both the registry and worker file.
+3. Start Pi from the checkout with `npm exec -- pi -e ./src/extension.ts`. Use `/model` to select the parent for ordinary chat. Review [the worker file](../examples/pochi/settings.json) before loading it. Loading settings changes the active proof and project defaults.
 
 ```text
 /math config examples/pochi/settings.json
 /math doctor
 ```
 
-Verify the parent and worker destinations separately. The example requests native JSON schema, provider-default reasoning, temperature 1 and top-p 0.95. It uses one candidate, one reviewer and one concurrent request per session. The optional `/math doctor --probe` sends two short requests. When ready for a longer, potentially billable request, try one real step.
+Check both destinations. The workers request native JSON schema, provider-default reasoning, temperature 1 and top-p 0.95. The optional `/math doctor --probe` sends two short requests. For a longer, potentially billable test, try one step.
 
 ```text
 /math start Prove that every finite tree on at least two vertices has at least two leaves.
@@ -147,21 +158,21 @@ Verify the parent and worker destinations separately. The example requests nativ
 /math status
 ```
 
-One step can run generation, criticism and curation. Each step or run gets a new budget. On this setup, a single 32,768-token request took about 13 minutes. The zero token prices in the provider file exclude GPU rental. Check your hardware billing separately and stop rented resources when finished.
+One step can run generation, criticism and curation. On the first single-H200 setup, one 32,768-token request took about 13 minutes. Check the [saved phase and stop reason](USAGE.md#troubleshoot-a-proof-session) before continuing.
 
 ### Allow more reasoning time
 
-The example reproduces the **tested** cap. Four requests spent it entirely on reasoning. For comparison, the [authors' medium configuration](https://github.com/fieldsmodelorg/pochi-imo26/blob/463682bbf4137dac6366246ee7aefa1b0d0a4a68/config-model-step225-budget-medium.yaml#L29-L72) allows a 128,000-token first segment, with separate continuations in their harness. To test a larger first segment in Pi Math, change all three layers together.
+Reasoning and the answer share one allowance. In the first three interactive sessions four requests exhausted 32,768 tokens without returning final text. The [authors' medium configuration](https://github.com/fieldsmodelorg/pochi-imo26/blob/463682bbf4137dac6366246ee7aefa1b0d0a4a68/config-model-step225-budget-medium.yaml#L29-L72) allows a 128,000-token first segment and uses separate continuations. Interactive Pi Math stops on truncation.
 
-| Setting | Tested example | Longer experiment |
-| --- | ---: | ---: |
-| Server `--max-model-len`, Pi `contextWindow`, worker `generation.default.contextWindow` | 65,536 | 262,144 |
-| Pi `maxTokens` and worker `maxOutputTokens` | 32,768 | 128,000 |
-| Worker `timeoutMs` | 900,000 | 5,400,000 |
+For the **long search CLI**, use the `pochi-benchmark` provider and model alias on port 8100. Configure all three layers before a live run.
 
-Check server memory and concurrency before raising its context. Pi Math reserves space for the prompt in addition to the output. At 42 generated tokens per second, 128,000 tokens alone take about 51 minutes. A timeout cancels the whole invocation. The example's 1,048,576 reserved tokens cover eight full 128,000-token reservations, even though the call limit is 32. Keep this limit if you want that bound. Run `/math doctor` again after changing settings.
+1. Add `--context 262144` to the [optimized launcher](#try-the-combined-profile). Confirm the loaded context and available cache memory.
+2. In a **dedicated copy** of [benchmark-models.json](../examples/pochi/benchmark-models.json), set the model's `contextWindow` to `262144` and `maxTokens` to `128000`. The shipped entry has smaller limits. Use the benchmark credential `PI_MATH_BENCHMARK_KEY`.
+3. Pass `--settings examples/pochi/long-search.json` to [`evaluate:search`](EVALUATION.md#compare-proof-search-strategies) or [`evaluate:plan`](PROOF-PLANS.md). This sets a one-hour request timeout. The plan runner caps final reviews at 56,000 tokens. The search runner caps ballots at 56,000.
 
-Interactive Pi Math stops on truncation. Inspect the [failure record](USAGE.md#troubleshoot-a-proof-session) before spending more tokens. The separate [proof search pilot](EVALUATION.md#compare-proof-search-strategies) supports one fresh budgeted attempt. Its [long profile](../examples/pochi/long-search.json) uses a one-hour per-call timeout, up to four workers and an optional repetition warning. See the [geometry run](POCHI-GEOMETRY.md) for the measured tradeoffs on one H200.
+For a **longer interactive session**, keep the `pochi-private` alias and adjust the server, registry and a copy of `settings.json` together. Match the same context and output values above in `generation.default.contextWindow` and `maxOutputTokens` under `inference`. Allow enough time for the hardware. At 42 tokens/s, 128,000 tokens alone take about 51 minutes. A 5,400,000 ms timeout gives 90 minutes. The existing 1,048,576-token reservation limit covers eight full calls at this cap. Reload the settings and run `/math doctor` again.
+
+See the [single-H200 results](POCHI-GEOMETRY.md) and the [eight-H200 results](POCHI-PLAN-TRIAL.md). Longer outputs helped finish some drafts. Missing lemmas and incorrect inferences still required mathematical review.
 
 ## Verify the server and keep a record
 
@@ -193,7 +204,9 @@ python3 -B examples/pochi/serve.py --optimized --context 262144 \
 
 The same flags work with the live launcher below. Each replica splits one model over two GPUs. A [single vLLM endpoint](https://docs.vllm.ai/en/v0.25.1/serving/data_parallel_deployment/) distributes requests over four replicas. The four sequence slots per replica allow 16 active requests in total, subject to available cache memory. The launcher selects consecutive GPU indices starting at `--gpu` (default 0) and checks for matching models and drivers. Keep communication within this host. The launcher binds the API to loopback and uses loopback for local coordination.
 
-Choose concurrency separately in the client. A single five-section plan starts with two independent claims and its later stages wait for prerequisites. To exercise all replicas, run independent experiments concurrently with separate output paths. Record contention and per-replica load before comparing latency.
+The 16 server slots are shared across clients. The long profile permits four requests per process. The standard geometry plan starts with two eligible sections, while the guided plan starts with four. Critics wait for drafts and later sections wait for prerequisites. A single proof may leave GPUs idle. The [trial measurements](POCHI-PLAN-TRIAL.md#serving-observations) report aggregate throughput under a mixed workload.
+
+To use this layout, add `--context 262144 --tensor-parallel-size 2 --data-parallel-size 4` to the [live combined launch](#try-the-combined-profile), then follow the [long client settings](#allow-more-reasoning-time).
 
 ### Prepare a baseline
 
@@ -244,11 +257,11 @@ Use [benchmark-models.json](../examples/pochi/benchmark-models.json) in the isol
 
 Test [compact instructions](EVALUATION.md#compare-prompt-and-cache-settings) separately with `--compact-schema`. Shorter inputs can lead to longer answers. Alternate the order of the two modes and compare time to finish all six tasks, output tokens and validation results before changing the prompt default.
 
-Confirm the active workers in `/math doctor` before starting a fresh proof. Existing proofs retain their saved configuration. The broker can schedule independent sections and reviewers concurrently. Reviews wait for their drafts, dependent sections wait for accepted prerequisites, and reservations remain shared. The six-case quality evaluation stays sequential. For serving benchmarks, choose client concurrency explicitly with `--concurrency 4`. Lower both limits together if preemptions or queueing increase.
+Run `/math doctor` after loading settings. A [configuration change](USAGE.md#configuration-and-budgets) updates the current proof as well as project defaults and can make a pending correction stale. The broker can schedule independent sections and reviewers concurrently. Reviews wait for their drafts, dependent sections wait for accepted prerequisites, and reservations remain shared. The six-case quality evaluation stays sequential. For serving benchmarks, choose client concurrency explicitly with `--concurrency 4`. Lower both limits together if preemptions or queueing increase.
 
 ### Send bounded requests
 
-Use a separate client shell on the host or a private SSH tunnel, for example `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8100:127.0.0.1:8100 "$BENCH_HOST"`. Set `KEY_FILE` to the client's protected copy of the same disposable key. Keep shell tracing off. Use a new Pi profile and report directory for these commands.
+Use a separate client shell on the host or a private SSH tunnel, for example `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8100:127.0.0.1:8100 "$BENCH_HOST"`. Set `KEY_FILE` to the client's protected copy of the same disposable key. Keep shell tracing off. The commands below create a private Pi profile and report directory for the short benchmark. For long search, adjust the copied registry as described [above](#allow-more-reasoning-time) before starting the search CLI.
 
 ```sh
 umask 077

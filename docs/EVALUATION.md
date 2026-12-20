@@ -1,8 +1,21 @@
 # Evaluate your model before relying on it
 
-The diagnostic probe checks basic communication. This six-task suite checks more of the behavior pi-math needs, while keeping the cost bounded. It uses the actual worker broker, adapter, and proof/review schemas. It does not replace a complete proof workflow with human gates, measure frontier mathematical ability, or establish a winning model from six examples.
+Choose the smallest experiment that answers your question. Run terminal commands from the checkout. The `npm run` evaluation and benchmark commands below preview their plans by default. Adding `--live` sends requests and can incur charges.
 
-The manifest and human rubrics are in [`src/evaluation.ts`](../src/evaluation.ts). Revision `math-onboarding-v2` keeps the six v1 problems and tightens the review schema. These reviews have no inherited objections, so `resolved` must be empty. Compare runs from the same revision. Only the integer counterexample gets an automatic exact check. Human reviewers score the other answers using rubrics that stay out of model requests.
+| Question | Start here | What you get |
+| --- | --- | --- |
+| Is the worker reachable? | [`/math doctor --probe` in Pi](ONBOARDING.md#optionally-test-the-connection) | Two live synthetic requests |
+| Can it follow the mathematical prompts? | [`npm run evaluate`](#preview-without-sending-requests) | Six tasks with an exact check for one counterexample and rubrics for human review |
+| Can it write a whole argument? | [`npm run evaluate:search`](#compare-proof-search-strategies) | Drafts, critiques or ballots depending on the variant |
+| Does splitting the proof help? | [`npm run evaluate:plan`](PROOF-PLANS.md) | Reviewed lemmas, two final checks and a report that supports assisted revisions |
+| Does it catch known errors? | [`evaluate:plan --control`](PROOF-PLANS.md#test-the-reviewers) | Three reviews of the same argument |
+| Is the server faster? | [`npm run benchmark:serving`](#benchmark-serving) | Timing and usage without saved answer text |
+
+For the measured results and their limits see [the Pochi trials](README.md#what-happened-in-the-pochi-trials). Keep original attempts and [assisted repairs](PROOF-PLANS.md#correct-one-lemma-in-a-saved-experiment) separate. To challenge a claim during an active proof, use [the interactive workflow](USAGE.md#test-and-repair-a-lemma).
+
+## Six-task worker evaluation
+
+The suite uses the worker broker, adapter and proof schemas. The [manifest and human rubrics](../src/evaluation.ts) stay separate from the answers. Revision `math-onboarding-v2` keeps the six v1 problems and tightens the review schema. These reviews have no inherited objections, so `resolved` must be empty. Compare runs from the same revision. Only the integer counterexample gets an automatic exact check in this suite. Human reviewers score the other answers using rubrics withheld from workers.
 
 ## Preview without sending requests
 
@@ -97,7 +110,7 @@ To split a whole theorem into claims and audit the assembled argument, see the [
 
 Use the separate [proof search runner](../examples/evaluate-proof-search.ts) to study one fixed proof obligation. It never changes a proof session, approves a route or accepts a proof. The default task is the [minimum enclosing ball problem](../examples/proof-search/geometry.json) from [#24](https://github.com/hammer/pi-math/issues/24). Supply `--task file.json` for another statement. Include a nonempty `problem` string and, if needed, `assumptions` (strings), `dependencies` (objects with `id` and `claim`) and `objections` from the existing ledger. Verify these inputs before running the experiment. Changing any of them requires a new run.
 
-Two other fixed tasks reproduce the [tree bound](../examples/proof-search/tree.json) and [uniform convergence](../examples/proof-search/convergence.json) problems. Use the [geometry reference proof](POCHI-GEOMETRY.md) and [claim-by-claim checks](#score-a-proof-one-claim-at-a-time) when grading, including the two counterexamples separately. Keep those checks out of the worker prompts.
+Other bundled tasks cover the [tree bound](../examples/proof-search/tree.json), [uniform convergence](../examples/proof-search/convergence.json) and [triangle-free graphs](../examples/proof-search/triangle-free.json). For grading, consult the [geometry reference proof](POCHI-GEOMETRY.md#independent-reference-proof-for-grading) and [claim-by-claim checks](#score-a-proof-one-claim-at-a-time). Keep grading material out of worker prompts.
 
 Preview a run without loading credentials, contacting a server or writing results.
 
@@ -115,9 +128,9 @@ npm run evaluate:search -- --variant repair --settings examples/pochi/long-searc
 
 The reference reproduces the direct prompt used for standalone problems in #24. Compact and balanced both return the reviewed root when eligible. Only the parent sampling differs. Repair gives each reviser three drafts and their critiques when all four originals are available. Both selection variants keep every reviewed draft eligible across rounds. They exclude incomplete drafts, declared gaps and unresolved serious objections. Invalid outputs and their costs remain in the audit. A missing review disqualifies that draft. Shared objections about the target and human objections follow every candidate unless the reviewers for that candidate explicitly resolve them. A human override stays visible.
 
-The shortlist orders eligible drafts by the fewest remaining concerns with seeded tie-breaking. A sole survivor goes directly to review. With two finalists the selector gets the statement, assumptions, dependencies and two proof bodies in both orders. It gets no reviews, rank or source IDs. Both votes must identify the same draft. A split, invalid ballot, explicit abstention or empty pool returns no proof. A winner still needs independent checking.
+The shortlist orders eligible drafts by the fewest remaining concerns with seeded tie-breaking. A sole eligible draft is selected without ballots. With two finalists the selector gets the statement, assumptions, dependencies and two proof bodies in both orders. It gets no reviews, rank or source IDs. Both votes must identify the same draft. A split, invalid ballot, explicit abstention or empty pool returns no proof. A winner still needs independent checking.
 
-For a live run, use a settings file with a default worker and a matching Pi registry. The [long Pochi example](../examples/pochi/long-search.json) assumes the [optimized server](LOCAL-MODELS.md#change-one-factor-per-trial) with four sequences, the checked DFlash draft and `--context 262144`. In a dedicated copy of [the benchmark model entry](../examples/pochi/benchmark-models.json), set `contextWindow` to 262144 and `maxTokens` to 128000. Confirm the server actually loaded this context. The 128,000-token cap includes reasoning. Ballots have a 56,000-token cap. These limits can be expensive. The example reserves up to 1,648,000 tokens for repair and 1,792,000 for a compact tree. Choose lower caps if needed.
+For a live run, use a settings file with a default worker and a matching Pi registry. For the [long Pochi example](../examples/pochi/long-search.json), [match the server, registry and worker settings](LOCAL-MODELS.md#allow-more-reasoning-time) first. The 128,000-token cap includes reasoning. Ballots have a 56,000-token cap. These limits can be expensive. The example reserves up to 1,648,000 tokens for repair and 1,792,000 for a compact tree. Choose lower caps if needed.
 
 ```sh
 npm run evaluate:search -- --variant repair --settings examples/pochi/long-search.json \
@@ -129,7 +142,7 @@ Each call counts against the limits, including failures. By default there are no
 
 The final summary includes the first locally valid draft time, reported tokens, elapsed time, failed calls, length stops and repetition alerts. Throughput includes failed requests and returns null if any request lacks output usage. `originalDraftsUsed` counts distinct first-round drafts in the parent lists of reviewed revisions. This measures exposure. It cannot tell whether a good argument survived rewriting.
 
-The long profile enables `inference.observeRepetition`. For compatible OpenAI event streams, this runs the [Pochi compression test](https://github.com/fieldsmodelorg/pochi-imo26/blob/f7b26d683a9c139a5991d2bae48f3392920af9f2/evaluation/harness/loop_detect.py#L34-L121) on a rolling 12,000-character reasoning window. Every 1,000 characters it checks the compressed byte fraction. A fraction below 5% once or below 18% for 20 consecutive checks triggers one warning. Legitimate repetition can also trigger it. Only the flag appears in Pi Math's worker settings. The observer leaves the output and stopping policy unchanged. An absent alert can mean no reasoning stream was available. Omit the setting to disable the diagnostic.
+The [matched plan comparison](PROOF-PLANS.md#protocol-for-the-first-pochi-trial) omitted `--retry-tokens`. The long profile enables `inference.observeRepetition`. For compatible OpenAI event streams, this runs the [Pochi compression test](https://github.com/fieldsmodelorg/pochi-imo26/blob/f7b26d683a9c139a5991d2bae48f3392920af9f2/evaluation/harness/loop_detect.py#L34-L121) on a rolling 12,000-character reasoning window. Every 1,000 characters it checks the compressed byte fraction. A fraction below 5% once or below 18% for 20 consecutive checks triggers one warning. Legitimate repetition can also trigger it. Only the flag appears in Pi Math's worker settings. The observer leaves the output and stopping policy unchanged. An absent alert can mean no reasoning stream was available. Omit the setting to disable the diagnostic.
 
 ### Grade the drafts without seeing ranks
 
