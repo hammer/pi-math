@@ -32,6 +32,17 @@ export const ReviewSchema = z.object({
     resolved: z.array(ResolutionSchema).max(100),
 }).strict();
 export type Review = z.infer<typeof ReviewSchema>;
+/** Constrain native decoding and validate the same exact IDs for prompt-only workers. */
+export function resolutionsFor(inherited: readonly Objection[], role: "reviewer" | "aggregator") {
+    const message = role === "reviewer" ? "Reviewer attempted to resolve an unknown objection" : "Aggregator referenced an unknown objection";
+    if (!inherited.length)
+        return z.array(ResolutionSchema).max(0, `${message}. No objections were inherited. Return an empty array.`);
+    const id = z.enum(inherited.map(o => o.id), { error: `${message}. Copy a full ID from inheritedObjections.` });
+    return z.array(ResolutionSchema.extend({ id })).max(100);
+}
+export function reviewSchemaFor(inherited: readonly Objection[]) {
+    return ReviewSchema.extend({ resolved: resolutionsFor(inherited, "reviewer") });
+}
 export function bundleSchema<T extends z.ZodType>(value: T) {
     return z.object({
         id: Id, value, objections: z.array(ObjectionSchema),
@@ -134,7 +145,8 @@ export const ConfigSchema = z.object({
     maxOutputTokens: z.number().int().min(128).max(524288).default(4096),
     maxReservedOutputTokens: z.number().int().min(128).max(100000000).default(655360),
     maxInputChars: z.number().int().min(1000).max(2000000).default(240000),
-    timeoutMs: z.number().int().min(10).max(900000).default(120000),
+    // Long reasoning runs can take an hour on one GPU. Keep the short default.
+    timeoutMs: z.number().int().min(10).max(86_400_000).default(120000),
     maxSectionAttempts: z.number().int().min(1).max(20).default(3),
     maxRounds: z.number().int().min(1).max(100).default(5),
     seed: z.number().int().min(0).max(0xffffffff).default(1729),

@@ -46,8 +46,30 @@ export function routeObligations(state: ResearchState) {
     return (["strategy", "gate"] as const).flatMap(source =>
         (state[source]?.value.obligations ?? []).map(obligation => ({ ...obligation, source })));
 }
+/** Use a single readiness check for both the phase transition and its explanation. */
+export function routeBlockers(state: ResearchState): string[] {
+    const blockers: string[] = [];
+    if (!state.strategy) blockers.push("missing strategy");
+    if (!state.gate) blockers.push("gate assessment pending");
+    else {
+        const g = state.gate.value;
+        if (g.decision !== "ready" && g.decision !== "with-obligations") blockers.push(`gate decision "${g.decision}"`);
+        if (!g.stableArchitecture) blockers.push("unstable proof architecture");
+    }
+    for (const source of ["strategy", "gate"] as const) {
+        for (const o of state[source]?.objections ?? [])
+            if (serious([o])) blockers.push(`${source} ${o.severity} objection ${o.id}`);
+    }
+    for (const o of routeObligations(state))
+        if (o.severity !== "minor") blockers.push(`${o.source} ${o.severity} obligation ${o.id}`);
+    return blockers;
+}
 export function obligationIds(state: ResearchState): string[] {
     return [...new Set(routeObligations(state).map(o => o.id))];
+}
+const ROUND_LIMIT = "Exploration round limit reached";
+export function canRetrySections(state: ResearchState): boolean {
+    return state.phase === "blocked" && state.plan !== null && state.failure !== ROUND_LIMIT;
 }
 export function nextPlanPhase(state: ResearchState): "verify" | "solve" {
     if (!state.plan?.sections.length) throw new Error("No proof plan");
@@ -143,13 +165,20 @@ export class ProofEngine {
     private async curate(start: number): Promise<void> {
         const artifacts = this.runner.artifacts.slice(start);
         const schema = z.object({ entries: z.array(KnowledgeSchema.omit({ id: true, status: true })).max(12) }).strict();
-        const result = await this.runner.broker.ask("curator", PROMPTS.curate, { problem: this.state.problem, artifacts }, schema);
         const ids = new Set(artifacts.map(a => a.id));
+        // Check the whole batch before adding any notes. A failed batch is still auditable.
+        const result = await this.runner.broker.ask("curator", PROMPTS.curate, { problem: this.state.problem, artifacts }, schema, batch => {
+            for (const entry of batch.entries) {
+                if (entry.sources.some(s => !ids.has(s)))
+                    throw new Error("Curator cited an unknown artifact");
+                const fields = new Set(entry.caveats.map(line => line.replace(/:$/, "").trim()));
+                if (["kind", "statement", "hypotheses", "sources", "caveats"].every(k => fields.has(k)))
+                    throw new Error("Curator embedded a knowledge record in caveats. Each record belongs in entries.");
+            }
+        });
         const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
         for (const entry of result.entries) {
-            if (entry.sources.some(s => !ids.has(s)))
-                throw new Error("Curator cited an unknown artifact");
-            const existing = this.state.knowledge.find(k => k.kind === entry.kind && norm(k.statement) === norm(entry.statement));
+            const existing = this.state.knowledge.find(k => k.status === "unverified" && k.kind === entry.kind && norm(k.statement) === norm(entry.statement));
             if (existing) {
                 existing.sources = [...new Set([...existing.sources, ...entry.sources])].slice(0, 100);
                 existing.hypotheses = [...new Set([...existing.hypotheses, ...entry.hypotheses])].slice(0, 100);
@@ -171,7 +200,7 @@ export class ProofEngine {
                 case "explore": {
                     if (s.round >= s.config.maxRounds) {
                         s.phase = "blocked";
-                        s.failure = "Exploration round limit reached";
+                        s.failure = ROUND_LIMIT;
                         break;
                     }
                     const previous = s.archives.at(-1);
@@ -182,7 +211,11 @@ export class ProofEngine {
                         ...(route.strategy?.objections ?? []), ...(route.gate?.objections ?? []),
                         ...(route.verification?.objections ?? []), ...(s.pendingReviewObjections ?? []),
                     ].map(o => [o.id, o])).values()];
-                    s.strategy = await this.runner.run("explore", PROMPTS.explore, this.context(), StrategySchema, { inheritedObjections: inheritedExplore, validate: value => {
+                    // A slash-command target can contain conditions while the explicit list is empty.
+                    const schema = s.assumptions.length ? StrategySchema : StrategySchema.extend({
+                        hypotheses: StrategySchema.shape.hypotheses.max(0, "Strategy changed the hypotheses. Copy task.assumptions as []."),
+                    });
+                    s.strategy = await this.runner.run("explore", PROMPTS.explore, this.context(), schema, { inheritedObjections: inheritedExplore, validate: value => {
                             if (value.target !== s.problem)
                                 throw new Error(`Strategy changed the target: expected exactly ${JSON.stringify(s.problem)}, got ${JSON.stringify(value.target)}`);
                             if (!sameAssumptions(value.hypotheses, s.assumptions))
@@ -204,11 +237,15 @@ export class ProofEngine {
                 case "gate": {
                     if (!s.strategy)
                         throw new Error("No strategy to assess");
-                    s.gate = await this.runner.run("gate", PROMPTS.gate, this.context(), GateSchema);
-                    const g = s.gate.value;
-                    const obligations = [...s.strategy.value.obligations, ...g.obligations];
-                    const ready = ["ready", "with-obligations"].includes(g.decision) && g.stableArchitecture && !serious(s.strategy.objections) && !serious(s.gate.objections) && obligations.every(o => o.severity === "minor");
-                    if (ready)
+                    // Review the current submission. Archived drafts, reviewer prose and
+                    // unverified curator notes can make a rejected claim look current.
+                    const { id, value, objections } = s.strategy;
+                    s.gate = await this.runner.run("gate", PROMPTS.gate, {
+                        problem: s.problem, assumptions: s.assumptions, round: s.round,
+                        strategy: { id, value, objections },
+                        ...(this.activeTheory.length ? { activeTheory: this.activeTheory } : {}),
+                    }, GateSchema);
+                    if (!routeBlockers(s).length)
                         s.phase = "awaiting-route";
                     else {
                         archive(s);

@@ -26,6 +26,17 @@ test("evaluation separates exact counterexamples, model output, rubrics, and hum
     assert.match(report.qualityClaim, /Human adjudication/);
 });
 
+test("the evaluation cannot count a resolution of a nonexistent objection as a returned review", async () => {
+    const report = await evaluate({ async complete(r) {
+        if (r.role !== "verify/critic") throw new Error("Skipped fixture");
+        return { text: JSON.stringify({ verdict: "accept", summary: "Done", issues: [], resolved: [{ id: "Lemma1", reason: "Done" }] }) };
+    } }, evaluationConfig(ConfigSchema.parse({})), { mode: "fixture", label: "Invalid review" });
+    assert.equal(report.revision, "math-onboarding-v2");
+    assert.equal(report.usage.calls, 6);
+    assert.equal(report.cases[1]?.status, "error");
+    assert.match(report.records[1]!.error!, /unknown objection/);
+});
+
 test("evaluation preserves partial failures without exceeding budget or accepting bogus factors", async () => {
     let calls = 0, checkpoints = 0;
     const cfg = evaluationConfig(ConfigSchema.parse({}), 512);
@@ -45,4 +56,13 @@ test("evaluation CLI is a credential-free dry run by default and rejects unknown
     assert.match(stdout, /"maxReservedOutputTokens": 6144/); assert.match(stdout, /No files changed; no model requests/);
     await assert.rejects(run(process.execPath, ["--import", "tsx", "examples/evaluate-models.ts", "--liv"]));
     await assert.rejects(run(process.execPath, ["--import", "tsx", "examples/evaluate-models.ts", "--live"]));
+});
+
+test("a custom evaluation plan identifies the Pochi settings instead of the fallback preset", async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", "examples/evaluate-models.ts", "--settings", "examples/pochi/settings.json", "--max-output", "32768"]);
+    const plan = JSON.parse(stdout.split("Dry run only.")[0]!);
+    assert.equal(plan.preset, null);
+    assert.deepEqual(plan.parent, { provider: "pochi-private", id: "fm-pochi-32b-imo26-225" });
+    assert.equal(plan.maxReservedOutputTokens, 196608);
+    assert.equal(plan.live, false);
 });

@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { Broker, type Worker, type AuditRecord } from "./inference.ts";
-import { ConfigSchema, ReviewSchema, SectionSchema, type Config, type Generation } from "./schema.ts";
+import { ConfigSchema, reviewSchemaFor, SectionSchema, type Config, type Generation } from "./schema.ts";
 import { hash as digest } from "./store.ts";
 
-export const EVALUATION_REVISION = "math-onboarding-v1";
+export const EVALUATION_REVISION = "math-onboarding-v2";
 const CounterexampleSchema = z.object({ n: z.number().int().min(0).max(1000000), factor: z.number().int().min(2).max(1000000000041), explanation: z.string().min(1).max(10000) }).strict();
 /** Prompts and adjudication rubrics are separate: no answer key enters the request. */
 export const EVALUATION_TASKS = [
@@ -41,7 +41,7 @@ export async function evaluate(worker: Worker, config: Config, options: { mode: 
     for (const task of EVALUATION_TASKS) {
         if (options.signal?.aborted) break;
         try {
-            const schema: z.ZodType = task.kind === "review" ? ReviewSchema : task.kind === "proof" ? SectionSchema : CounterexampleSchema;
+            const schema: z.ZodType = task.kind === "review" ? reviewSchemaFor(task.input.inheritedObjections) : task.kind === "proof" ? SectionSchema : CounterexampleSchema;
             const output = await broker.ask(task.role, task.instruction, task.input, schema);
             report.cases.push({ id: task.id, status: "returned", output, error: null, exactWitness: task.kind === "counterexample" ? checkCounterexample(output) : null, humanJudgment: null, rubric: task.rubric });
         } catch (e) {

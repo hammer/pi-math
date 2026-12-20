@@ -1,14 +1,20 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { Broker, BudgetError, seededRandom, sample, settleAll } from "./inference.ts";
-import { generationFor, ReviewSchema, ResolutionSchema, type Bundle, type Objection, type Review, type Config, type IssueSchema } from "./schema.ts";
+import { generationFor, reviewSchemaFor, resolutionsFor, type Bundle, type Objection, type Config, type IssueSchema } from "./schema.ts";
 const PERSPECTIVES = ["constructive proof", "extremal and boundary cases", "alternative representation", "reduction to known results", "algebraic or invariant approach", "counterexample and minimal hypotheses"];
-const ATTACK = "Independently attack the supplied artifact. Check target mismatch, hidden hypotheses, circular reasoning, undeclared dependencies, citations, boundary cases and unexecuted computational claims. Do not repair it. Every serious objection needs a concrete claim and reason. Review all inherited objections. Resolve one only with a specific mathematical argument or an explicit explanation that the revised artifact no longer uses the attacked claim. Never resolve by vote or agreement. Return section IDs for cross-section defects. An empty objection list is not certification.";
+const ATTACK = "Independently attack the current artifact. Check target mismatch, hidden hypotheses, circular reasoning, undeclared dependencies, citations, boundary cases and unexecuted computational claims. Test each example against each hypothesis. Do not repair the artifact. Every serious objection needs a concrete claim and reason. Review all inherited objections against the current text. Resolve one only with a specific mathematical argument or an explicit explanation that the revised artifact no longer uses the attacked claim. Copy the entire inheritedObjections[].id verbatim into resolved. With no inherited objections return resolved=[]. Put new concerns in issues. Never resolve by vote or agreement. Return section IDs for cross-section defects. An empty objection list is not certification.";
+
 export interface TreeOptions<T> {
     validate?: (value: T) => void;
     intrinsicIssues?: (value: T) => z.infer<typeof IssueSchema>[];
     preserveAllObjections?: boolean;
     inheritedObjections?: Objection[];
+}
+class RejectedDraft extends Error {
+    constructor(readonly draft: unknown, cause: unknown) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
+    }
 }
 /** Minimum for a single tree, excluding retries, curation and other trees in the invocation. */
 export function stageBudget(stage: string, config: Config, tree = config) {
@@ -41,15 +47,15 @@ export class StageRunner {
             id: string;
             reason: string;
         }[], parents: string[]): Promise<Bundle<T>> => {
-            options.validate?.(value);
             const intrinsic = (options.intrinsicIssues?.(value) ?? []).map((issue, i) => ({ ...issue, id: `${id}-finding-${i}`, source: id }));
             const all = merge([inherited, intrinsic]);
+            const reviewSchema = reviewSchemaFor(all);
+            const instruction = ["explore", "gate"].includes(stage)
+                ? `${ATTACK} This is a route assessment. Test whether each step would work. Full section proofs come later. Distinguish an unsupported central claim from a routine proof task.`
+                : ATTACK;
             const reviews = await settleAll(Array.from({ length: this.config.reviewers }, async (_, i) => {
                 const reviewId = `${id}-review-${i}`;
-                const judgment = await this.broker.ask(`${stage}/critic`, ATTACK, { task: input, artifact: value, inheritedObjections: all, proposedResolutions, perspective: PERSPECTIVES[i % PERSPECTIVES.length] }, ReviewSchema);
-                const allowed = new Set(all.map(o => o.id));
-                if (judgment.resolved.some(r => !allowed.has(r.id)))
-                    throw new Error("Reviewer attempted to resolve an unknown objection");
+                const judgment = await askValidated(`${stage}/critic`, instruction, { task: input, artifact: value, inheritedObjections: all, proposedResolutions, perspective: PERSPECTIVES[i % PERSPECTIVES.length] }, reviewSchema);
                 return { id: reviewId, review: judgment };
             }));
             // A discharge needs explicit agreement by every independent reviewer.
@@ -85,31 +91,33 @@ export class StageRunner {
             await this.onArtifact(result);
             return result;
         };
-        // Drafts rejected by the response schema or the caller's local validator get bounded retries carrying the exact rejection reason; transport, budget and cancellation failures propagate untouched, and the final check still throws so invalid drafts can never pass silently.
-        const askValidated = async <V>(role: string, prompt: string, payload: Record<string, unknown>, responseSchema: z.ZodType<V>, extract: (response: V) => T): Promise<V> => {
+        // Retry only our own schema and draft rejections. Transport, cancellation,
+        // budget and audit persistence failures must stop the stage.
+        const askValidated = async <V>(role: string, prompt: string, payload: Record<string, unknown>, responseSchema: z.ZodType<V>, extract?: (response: V) => T): Promise<V> => {
+            const validate = (response: V) => {
+                if (!extract || !options.validate) return;
+                const draft = extract(response);
+                try { options.validate(draft); }
+                catch (error) { throw new RejectedDraft(draft, error); }
+            };
             let feedback: string | null = null, rejectedDraft: unknown;
             for (let attempt = 0; attempt < this.config.maxSectionAttempts; attempt++) {
                 const last = attempt === this.config.maxSectionAttempts - 1;
-                let response: V;
+                const instructions = feedback === null ? prompt : `${prompt}\nA local validator rejected the previous draft: ${feedback}\nReturn a corrected draft that satisfies this requirement exactly.`;
                 try {
-                    response = await this.broker.ask(role, feedback === null ? prompt : `${prompt}\nA local validator rejected the previous draft: ${feedback}\nReturn a corrected draft that satisfies this requirement exactly.`, feedback === null ? payload : { ...payload, rejectedDraft }, responseSchema);
+                    return await this.broker.ask(role, instructions, feedback === null ? payload : { ...payload, rejectedDraft }, responseSchema, validate);
                 }
                 catch (error) {
-                    if (!(error instanceof z.ZodError) || last)
-                        throw error;
-                    feedback = JSON.stringify(error.issues);
-                    rejectedDraft = undefined;
-                    continue;
-                }
-                try {
-                    options.validate?.(extract(response));
-                    return response;
-                }
-                catch (error) {
-                    if (last)
-                        throw error;
-                    feedback = error instanceof Error ? error.message : String(error);
-                    rejectedDraft = extract(response);
+                    if (error instanceof RejectedDraft) {
+                        if (last) throw error.cause;
+                        feedback = error.message;
+                        rejectedDraft = error.draft;
+                    }
+                    else if (!last && error instanceof z.ZodError && "auditId" in error) {
+                        feedback = JSON.stringify(error.issues);
+                        rejectedDraft = undefined;
+                    }
+                    else throw error;
                 }
             }
             throw new Error("Unreachable: maxSectionAttempts is at least one");
@@ -125,9 +133,8 @@ export class StageRunner {
             population = await settleAll(groups.map(async (group, i) => {
                 const id = `${stageId}-level-${level}-${i}`;
                 const inherited = merge([...group.map(c => c.objections), ...(isRoot ? [[...targetObjections.values()]] : [])]);
-                const result = await askValidated(`${stage}/synthesize`, `${instruction}\nConstruct one new artifact from the sampled candidates AND critiques. Combine compatible mathematics, preserve useful minority routes, and retain uncertainty. This is synthesis, not majority voting. Supply a disposition for any inherited objection you believe is repaired, refuted or irrelevant; a separate reviewer decides whether it is discharged.`, { task: input, candidates: group, inheritedObjections: inherited }, z.object({ value: schema, resolutions: z.array(ResolutionSchema).max(100) }).strict(), r => r.value);
-                if (result.resolutions.some(r => !inherited.some(o => o.id === r.id)))
-                    throw new Error("Aggregator referenced an unknown objection");
+                const responseSchema = z.object({ value: schema, resolutions: resolutionsFor(inherited, "aggregator") }).strict();
+                const result = await askValidated(`${stage}/synthesize`, `${instruction}\nConstruct one new artifact from the sampled candidates AND critiques. Combine compatible mathematics, preserve useful minority routes, and retain uncertainty. Supply a disposition for any inherited objection you believe is repaired, refuted or irrelevant. Copy its full ID exactly. Return resolutions=[] if none. A separate reviewer decides whether it is discharged.`, { task: input, candidates: group, inheritedObjections: inherited }, responseSchema, r => r.value);
                 return review(id, result.value, inherited, result.resolutions, group.map(g => g.id));
             }));
         }

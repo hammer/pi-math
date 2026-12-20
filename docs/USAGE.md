@@ -46,6 +46,25 @@ At each gate, use `/math status` and `/math export`. The Markdown dossier contai
 
 Paths are relative to the current Pi project, may have a leading `@`, and must resolve inside that project. Input JSON is limited to 2 MB. Use quotation marks around paths containing spaces. Read-only commands (`/math status`, `/math show`, `/math config`, offline `/math doctor`, `/math setup` previews, `/math theory list|show`, `/math object list`, `/math audit cone`, `/math runs`, `/math sessions`) can run even while `/math run` is executing. The LaTeX export wraps the model's raw mathematical body; it is a draft to inspect and edit, not an automatically compiled or verified document.
 
+### Troubleshoot a proof session
+
+Start with `/math status`. If a strategy exists, compare `/math show route` with `/math object list`. A gate model can recommend the route while its critic still has a serious objection. See the [tree example](ONBOARDING.md#when-a-route-returns-to-exploration) for a complete recovery sequence.
+
+| Symptom | Check and next action |
+| --- | --- |
+| Strategy changed the target or hypotheses | Compare the worker's `target` and `hypotheses` with `task.problem` and `task.assumptions`. With `/math start`, conditions live in the target and the separate list is `[]`. Preserve that empty list. If retries fail, include this instruction in `/math reexplore <reason>`. |
+| Reviewer attempted to resolve an unknown objection | Only full IDs from `inheritedObjections` are valid in `resolved`. With no inherited objections, return `[]`. Put new claims in `issues`. Check the failed review in the export before another step. Unique prefixes work in human commands only. |
+| A reviewer mentions an unfamiliar claim | Compare the strategy in `state.proof.strategy.value`, the curator output and the relevant critic call in the same `research.json`. The gate now receives the current strategy and its objections. Curated notes remain unverified. In the [analysis session](https://github.com/hammer/pi-math/issues/24#issuecomment-7876403427), the curator supplied a false witness absent from the strategy. |
+| A probe passes, but a proof ends with `length` | Reasoning and final text share the output allowance. Inspect the reported tokens, final text length and cap. Check the [server context, Pi limits and timeout](LOCAL-MODELS.md#fm-pochi-on-vllm) together. A short probe tests the connection. |
+| Exploration round limit reached | Check `inference.maxRounds` in `/math config`. Re-exploration alone preserves the count. To continue, load a complete settings file with a higher limit, then use `/math reexplore <reason>` and `/math step`. |
+| Local retry limit reached | Inspect the failed section with `/math show section <id>`. Use `/math edit steer <id> <guidance>` to focus the repair or `/math retry <reason>` to reset unfinished section attempts. |
+
+After `/math export`, run this optional command in the printed directory. It lists worker roles, provider stops, reported output tokens, final text lengths and errors in order. A dash means the field is absent. Older exports may lack stop reasons and failed-call usage. Errors can contain problem text, so keep the output private.
+
+```sh
+jq -r '.audit[].value | [.role, (.response.stopReason // "-"), (.response.usage.output // "-"), (if .response then (.response.text | length) else "-" end), (.error // "-")] | @tsv' research.json
+```
+
 ### Edit a proof and resolve objections
 
 `/math edit section base For n=1, the sum is 1=1^2.` replaces the entire section body. Use `/math edit section base --file @"my notes.md"` for multiline text. By default the section is pinned and dependent sections reopen. Edits and steering at `awaiting-plan` keep the gate open. Approve explicitly after inspection, even if you wrote all the sections yourself.
@@ -132,9 +151,11 @@ The following file configures model-backed discovery and a compact tree.
 }
 ```
 
-Limits are shared across all workers in **one step/run invocation**. A later invocation starts a fresh inference budget; it does not reset proof rounds or local attempts. Only a completed exploration consumes a round; an exploration that fails validation or errors preserves the round budget. Per-role generation fields merge default → stage → suffix → full role; model overrides resolve as whole entries. The parent thinking setting is not inherited. Effective settings are attached to successful worker audit responses.
+Limits are shared across all workers in **one step/run invocation**. A later invocation starts a fresh inference budget and keeps the proof rounds and local attempts. Only a completed exploration consumes a round. A failed curator call can leave a saved strategy in `gate`. Per-role generation fields merge default → stage → suffix → full role. Model overrides resolve as whole entries. The parent thinking setting is independent of the workers.
 
-Each dispatched call reserves its resolved maximum output tokens even if it fails or returns less. There are no hidden provider retries. A draft rejected by the response schema or by local validation is re-asked with the exact rejection reason, at most `maxSectionAttempts` times per stage slot; these retries are ordinary audited calls, and a draft that still fails ends the stage with the validator's error. Provider-side failures are never retried. Call reservations occur before dispatch under a shared semaphore. A deadline aborts the whole broker, including queued calls, so a provider that ignores cancellation cannot cause new work to launch.
+Each dispatched call reserves its resolved maximum output tokens even if it fails or returns less. In a stage tree, a schema or local validation error can trigger a corrected draft, synthesis or review, up to `maxSectionAttempts` total attempts per slot including the first. Every attempt has its own reservation and audit record. An invalid critic response retries that review without regenerating the candidate. A persistent error stops the stage. Provider failures, malformed JSON and length stops receive no automatic retry.
+
+`timeoutMs` is a per-request deadline, 120,000 ms by default and configurable from 10 to 86,400,000 ms. A timeout cancels the invocation, including queued calls. The adapter preserves the provider's stop reason, effective settings, final text and reported usage when a response arrives, including a length stop. Read `error` before using any response. A truncated response can contain valid-looking JSON.
 
 These are call/output limits, not a dollar cap. Input tokens, provider thinking-token conventions and cancellation billing depend on the provider. Reported usage/cost is recorded when supplied; interrupted calls may not report a charge. A run can stop midway through a stage. Completed artifacts remain auditable; an incomplete aggregation is recomputed on retry. Completed proof sections survive unrelated failures.
 

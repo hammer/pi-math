@@ -1,6 +1,6 @@
 # Local models, quantization, and engines
 
-Research snapshot: **2026-09-19**. Start with the [beginner guide](ONBOARDING.md) for Ollama. This page is for choosing files and running servers yourself. Recipes are source-reviewed; actual hardware/model validation remains pending. Read the [validation record](ONBOARDING-VALIDATION.md) before treating a configuration as tested.
+Start with the [beginner guide](ONBOARDING.md) for Ollama. The built-in recipes below were source-reviewed on **2026-09-19** and await hardware validation. The [Pochi example](#fm-pochi-on-vllm) has a separate [live test record](ONBOARDING-VALIDATION.md#december-2026-pochi-field-test).
 
 ## What should I try?
 
@@ -14,6 +14,7 @@ Research snapshot: **2026-09-19**. Start with the [beginner guide](ONBOARDING.md
 | gpt-oss 20B | See distribution | Ollama / `local-small` | Its author documents 16 GB deployment; correct Harmony formatting is essential |
 | DeepSeek V4 Flash 0731, ds4 Q2 | About 81 GiB | DwarfStar / `local-ds4` | Start with upstream's 96/128 GB hardware guidance; very different from a laptop-sized model |
 | Qwen3.8 27B NVFP4 | See exact checkpoint | vLLM / `local-vllm` | Blackwell-specific advanced route; not interchangeable with GGUF |
+| [FM-Pochi-32B-IMO26](#fm-pochi-on-vllm), BF16 step 225 | One checkpoint subfolder | vLLM / custom example | Proof writing and criticism, tested on one H200 |
 
 File sizes come from the [Unsloth file listing](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main), [Bonsai ternary card](https://huggingface.co/prism-ml/Ternary-Bonsai-27B-gguf), [binary card](https://huggingface.co/prism-ml/Bonsai-27B-gguf), and [ds4 model guide](https://github.com/antirez/ds4/blob/8db1d1d155cb0400a86a86b9c62d0defb3a6148b/docs/MODELS.md). GB and GiB are different units; the table retains the source's convention. These are not measured peak RAM numbers.
 
@@ -122,6 +123,45 @@ vllm serve unsloth/Qwen3.8-27B-NVFP4 --served-model-name pi-math-qwen38 --host 1
 The Qwen parser must separate reasoning and final text; the preset supplies Qwen's chat-template variables. This launch is a source-derived integration recipe awaiting live validation. Confirm your installed release's parser support and record the actual versions. Upstream's [parser registry](https://github.com/vllm-project/vllm/blob/main/vllm/reasoning/__init__.py) registers `qwen3`; [reasoning documentation](https://docs.vllm.ai/en/latest/features/reasoning_outputs/) explains the boundary.
 
 Apply `local-vllm` and run the probe. Native JSON-schema decoding also depends on the model/parser combination; consult [structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs/) before opting in. The Unsloth page contains conflicting SGLang support notes, so there is no copy-paste SGLang preset here. Resolve that against the exact release before using it.
+
+## FM-Pochi on vLLM
+
+Use this example if you already have a private, OpenAI-compatible Pochi endpoint. The built-in `local-vllm` preset targets Qwen NVFP4 on Blackwell. Pochi needs its own model entry and parser. The examples below reflect the [three-session field test](https://github.com/hammer/pi-math/issues/24), with a sample port and an environment variable for authentication.
+
+**Match the server first.** The run used one H200, [FM-Pochi-32B-IMO26](https://huggingface.co/fieldsmodelorg/FM-Pochi-32B-IMO26/tree/f14030d3c65e1ed59e4e70477297053fc9a75151/opd-32b-bf16-step-225) in BF16, vLLM 0.25.1, the [authors' Olmo3Sink plugin](https://github.com/fieldsmodelorg/pochi-imo26/tree/463682bbf4137dac6366246ee7aefa1b0d0a4a68/vllm_patches), FlashAttention 3 and `--reasoning-parser deepseek_r1`. Confirm that the plugin loads and the model uses sink-aware attention. A responding endpoint alone cannot establish this. The served name was `fm-pochi-32b-imo26-225` with `--max-model-len 65536`. The parser separates the model's reasoning from the final JSON.
+
+1. Provide the authenticated endpoint on loopback, for example through your private SSH tunnel. Set `POCHI_API_KEY` in the environment that launches Pi. Keep credentials outside the checkout.
+2. Back up Pi's `models.json` (normally `~/.pi/agent/models.json`). Merge the `pochi-private` entry from [the provider example](../examples/pochi/models.json) into its `providers` object. Keep existing providers and adjust port 8000 to your local port. If you change the served name, change it in both files.
+3. From the checkout, start Pi with `npm exec -- pi -e ./src/extension.ts`. Use `/model` to select the Pochi parent. Review [the worker example](../examples/pochi/settings.json) before loading it. It sets project defaults, including model discovery and Lean settings. In another project, copy the file into that project and adjust the path.
+
+```text
+/math config examples/pochi/settings.json
+/math doctor
+```
+
+Verify the parent and worker destinations separately. The example requests native JSON schema, provider-default reasoning, temperature 1 and top-p 0.95. It uses one candidate, one reviewer and one concurrent request per session. The optional `/math doctor --probe` sends two short requests. When ready for a longer, potentially billable request, try one real step.
+
+```text
+/math start Prove that every finite tree on at least two vertices has at least two leaves.
+/math step
+/math status
+```
+
+One step can run generation, criticism and curation. Each step or run gets a new budget. On this setup, a single 32,768-token request took about 13 minutes. The zero token prices in the provider file exclude GPU rental. Check your hardware billing separately and stop rented resources when finished.
+
+### Allow more reasoning time
+
+The example reproduces the **tested** cap. Four requests spent it entirely on reasoning. For comparison, the [authors' medium configuration](https://github.com/fieldsmodelorg/pochi-imo26/blob/463682bbf4137dac6366246ee7aefa1b0d0a4a68/config-model-step225-budget-medium.yaml#L29-L72) allows a 128,000-token first segment, with separate continuations in their harness. To test a larger first segment in Pi Math, change all three layers together.
+
+| Setting | Tested example | Longer experiment, hardware fit unverified |
+| --- | ---: | ---: |
+| Server `--max-model-len`, Pi `contextWindow`, worker `generation.default.contextWindow` | 65,536 | 262,144 |
+| Pi `maxTokens` and worker `maxOutputTokens` | 32,768 | 128,000 |
+| Worker `timeoutMs` | 900,000 | 5,400,000 |
+
+Check server memory and concurrency before raising its context. Pi Math reserves space for the prompt in addition to the output. At 42 generated tokens per second, 128,000 tokens alone take about 51 minutes. A timeout cancels the whole invocation. The example's 1,048,576 reserved tokens cover eight full 128,000-token reservations, even though the call limit is 32. Keep this limit if you want that bound. Run `/math doctor` again after changing settings.
+
+Pi Math stops on truncation. It does not automatically continue a partial JSON response or run the authors' loop detector. Inspect the [failure record](USAGE.md#troubleshoot-a-proof-session) before spending more tokens.
 
 ## Verify the server and keep a record
 

@@ -117,6 +117,42 @@ Try k = 1. The step adds 3 to 1, giving 4. For arbitrary k the next addend is 2k
 
 Pi 0.85.1 may leave a session transcript unwritten until the first ordinary assistant reply. Recover checkpoints with `/math sessions` and `/math restore <hash>`. Keep `.pi/math/` with the Pi session.
 
+### When a route returns to exploration
+
+The induction example took five calls to reach `awaiting-route`. In a [live tree problem](https://github.com/hammer/pi-math/issues/24#issuecomment-7876052197), Pi Math was back in `explore` after 14 calls, even though the gate model said “ready”. Here is how to investigate a run like that.
+
+Use a fresh Pi session with your workers configured. Enter the commands one at a time. A single `/math step` can call a generator, a critic and a curator. Each step starts a fresh call budget.
+
+```text
+/math doctor
+/math start Let T be a tree with n >= 2 vertices and no degree-2 vertex. Bound its number of leaves sharply and construct arbitrarily large equality examples.
+/math step
+/math status
+/math show route
+/math object list
+```
+
+Check the argument. For $L$ leaves the degree sum gives $2(n-1)\ge L+3(n-L)$, hence $2L\ge n+2$. Equality requires every nonleaf to have degree three. A list of trees on 2, 4, 6 and 8 vertices leaves the “arbitrarily large” part open. Starting from a single edge, attaching two leaves to any leaf increases the vertex count by two and the leaf count by one. That construction preserves equality indefinitely.
+
+| Phase in `/math status` | What to do |
+| --- | --- |
+| `gate` | The strategy is saved. If it looks promising, run `/math step` to request the assessment, then inspect the phase again. |
+| `explore` after assessment | Read the reasons under **Route approval unavailable**. The engine checks the decision, a stable architecture, serious objections on both artifacts, and every strategy and gate obligation. Only minor obligations can carry forward. |
+| `awaiting-route` | The route is ready for your judgment. Review it before using `/math approve <reason>`. |
+
+If only small examples were supplied, save the partial project and give one concrete instruction.
+
+```text
+/math export
+/math reexplore Give one construction for every even size and verify the vertex degrees.
+/math step
+/math status
+```
+
+Re-exploration archives the route and records your guidance. It preserves the round count. Use `/math retry <reason>` for blocked section work after a plan exists. If no strategy was saved, check the last interruption in `/math status` and the [troubleshooting table](USAGE.md#troubleshoot-a-proof-session).
+
+**To pause**, export again and open `research.md` to read the current phase. An export preserves work at any phase. Only `accepted` records final human acceptance. In a fresh Pi session in the same project, run `/math sessions`, choose the matching target and phase, then run `/math restore <hash>` with the listed checkpoint prefix. Finish with `/math status`. These recovery commands run offline.
+
 ## Choose a model
 
 | Your situation | Start with | What you need |
@@ -214,7 +250,7 @@ Hosted requests may incur charges. It asks for a small calculation and criticism
 | Out of memory, swapping, or very slow output | Close other large apps, keep concurrency 1, try a smaller model. Reducing context must be done in both the server and the [Pi/settings entries](LOCAL-MODELS.md#memory-and-context). |
 | A stage exceeds the invocation limits | Try `/math profile single` and `/math doctor`. Repeating a run with the same impossible settings cannot finish the stage. |
 | Timed out | Check whether the server is still loading weights or CPU-offloading. Start with a smaller model/task. A new run creates a new budget; repeated hosted attempts can be billed. |
-| No final answer / ended with length | Reasoning may have used the output allowance. Lower effort or deliberately increase the combined output cap within server limits; see [generation settings](MODELS.md#generation-settings). |
+| No final answer / ended with length | Check the [stop reason and token usage](USAGE.md#troubleshoot-a-proof-session). For long reasoning calls, see the [Pochi example](LOCAL-MODELS.md#fm-pochi-on-vllm). |
 | Invalid JSON / schema rejected | Check the chat template and reasoning parser. Keep `structuredOutput: "prompt"` for initial setup; native schema support is opt-in and server-specific. |
 | Context estimate exceeded | Narrow the problem or configure a larger actual server context and matching metadata. The diagnostic uses a conservative byte estimate, so it can reject some inputs that a tokenizer would fit. |
 | Doctor warns the parent is remote | Select your local model in `/model` before ordinary conversation. `/math` commands invoke configured workers directly. |

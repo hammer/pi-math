@@ -9,6 +9,8 @@ import { StageRunner } from "../src/tree.ts";
 import { ObjectStore, CHECKPOINT_TYPE } from "../src/store.ts";
 import { type ProofPlan } from "../src/schema.ts";
 import { addHumanObjection, collectAllObjections, disposeObjection, editSection } from "../src/coauthor.ts";
+import { emptyWorkbench } from "../src/workbench.ts";
+import { formatShow, summary } from "../src/export.ts";
 const plan: ProofPlan = { title: "Even sum", abstract: "Use two independent parity lemmas", conclusionId: "c", sections: [
         { id: "a", title: "First", task: "First lemma", dependsOn: [], obligations: [] },
         { id: "b", title: "Second", task: "Second lemma", dependsOn: [], obligations: [] },
@@ -258,4 +260,68 @@ test("an invalid exploration retries locally, and a persistent failure does not 
     await engine.step();
     assert.equal(state.round, 1);
     assert.equal(state.phase, "gate");
+});
+
+test("empty explicit assumptions are constrained and the gate sees only the current strategy", async () => {
+    const { state, engine } = setup();
+    await engine.step();
+    state.strategy!.value.mechanism = "Obsolete route";
+    reexplore(state, "Give the general argument");
+    const worker = fake();
+    const seen: string[] = [];
+    const fresh = new ProofEngine(state, new StageRunner(new Broker({ async complete(r) {
+        const t = JSON.parse(r.prompt).task;
+        if (r.role === "explore/generate") {
+            const fields = r.jsonSchema!.properties as { hypotheses: { maxItems: number } };
+            assert.equal(fields.hypotheses.maxItems, 0);
+            assert.equal(t.previousAttempt.strategy.value.mechanism, "Obsolete route");
+        }
+        if (r.role === "curator") {
+            const id = JSON.parse(r.prompt).artifacts[0].id;
+            return { text: JSON.stringify({ entries: [{ kind: "observation", statement: "Unverified witness", sources: [id], hypotheses: [], caveats: [] }] }) };
+        }
+        if (r.role.startsWith("gate/")) {
+            seen.push(r.role);
+            assert.equal(t.strategy.value.mechanism, "Algebra");
+            assert.equal(t.strategy.objections[0].claim, "Missing case");
+            assert.doesNotMatch(r.prompt, /Obsolete route|Unverified witness/);
+        }
+        return worker.complete(r);
+    } }, state.config)));
+    await fresh.step();
+    assert.equal(state.knowledge.length, 1);
+    addHumanObjection(state, { claim: "Missing case", reason: "Boundary", scope: "strategy", severity: "major" });
+    state.strategy!.value.obligations.push({ id: "construction", statement: "All even sizes", path: "Induction", severity: "major" });
+    await fresh.step();
+    assert.deepEqual(seen, ["gate/generate", "gate/critic"]);
+    assert.equal(state.gate?.value.decision, "ready");
+    assert.equal(state.phase, "explore");
+    const w = { ...emptyWorkbench(), proof: state };
+    for (const view of [summary(w), formatShow(w, "route")]) {
+        assert.match(view, /Route approval unavailable/);
+        assert.match(view, /strategy major objection/);
+        assert.match(view, /strategy major obligation construction/);
+        assert.doesNotMatch(view, /\/math approve/);
+    }
+    state.config.maxRounds = state.round;
+    await fresh.step();
+    assert.equal(state.phase, "blocked");
+    assert.match(summary(w), /inference.maxRounds/);
+    assert.doesNotMatch(summary(w), /\/math retry/);
+});
+
+test("malformed curator batches cannot partially change the knowledge ledger", async () => {
+    const { state } = setup();
+    const worker = fake();
+    const engine = new ProofEngine(state, new StageRunner(new Broker({ async complete(r) {
+        if (r.role !== "curator") return worker.complete(r);
+        const entry = { kind: "lemma", statement: "Claim", hypotheses: [], sources: [JSON.parse(r.prompt).artifacts[0].id], caveats: [] };
+        return { text: JSON.stringify({ entries: [entry, { ...entry,
+            caveats: ["Original caveat", "kind:", "lemma", "statement", "new claim", "hypotheses", "sources", "caveats"] }] }) };
+    } }, state.config)));
+    await assert.rejects(engine.step(), /embedded a knowledge record/);
+    assert.equal(state.phase, "gate");
+    assert.deepEqual(state.knowledge, []);
+    await engine.step();
+    assert.equal(state.phase, "awaiting-route");
 });

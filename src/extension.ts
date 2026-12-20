@@ -9,7 +9,7 @@ import { isLoopback, PiWorker, selectedParentModel } from "./adapter.ts";
 import { Broker } from "./inference.ts";
 import { StageRunner } from "./tree.ts";
 import { ObjectStore, hash } from "./store.ts";
-import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, humanDecision } from "./proof.ts";
+import { newResearch, ProofEngine, approve, amend, reexplore, addKnowledge, canRetrySections, humanDecision } from "./proof.ts";
 import { ConfigSchema, formatZodError, KnowledgeSchema, maxActiveTheoryFor, resolveIdPrefix } from "./schema.ts";
 import { DiscoveryEngine, newDiscovery, parseDataset, assess, checkedFeedback, promoteDiscoveryDefinition } from "./discovery.ts";
 import { parseExpr, formatExpr, canonical, expandDefinitions } from "./expressions.ts";
@@ -72,6 +72,11 @@ export async function readProjectJson(cwd: string, path: string): Promise<unknow
     if ((await stat(file)).size > 2000000)
         throw new Error("Input JSON exceeds 2 MB");
     return JSON.parse(await readFile(file, "utf8"));
+}
+function usageMessage(label: string, broker: Broker): string {
+    const { calls, input, output, reportedCost } = broker.usage;
+    const hardware = broker.config.localOnly ? " Separate hardware charges may apply." : "";
+    return `${label} used ${calls} model calls. Provider reported ${input} input and ${output} generated tokens, $${reportedCost.toFixed(4)}.${hardware}`;
 }
 export default function mathExtension(pi: ExtensionAPI): void {
     let w: Workbench = emptyWorkbench(), store: ObjectStore | null = null, loaded = false, epoch = 0, loading: Promise<void> | null = null;
@@ -231,7 +236,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                 await engine.step();
         }
         finally {
-            ctx.ui.notify(`Research used ${calls.usage.calls} model calls; reported cost $${calls.usage.reportedCost.toFixed(4)}`, "info");
+            ctx.ui.notify(usageMessage("Research", calls), "info");
         }
     }
     const writeExport = (path: string, text: string) => withFileMutationQueue(path, () => writeFile(path, text, { flag: "wx", mode: 0o600 }));
@@ -604,7 +609,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                             break;
                         case "retry": {
                             const p = w.proof;
-                            if (!p || p.phase !== "blocked" || !p.plan)
+                            if (!p || !canRetrySections(p))
                                 throw new Error("Retry applies to blocked local proof work; adjust round limits or re-explore otherwise");
                             humanDecision(p, "retry", rest);
                             for (const s of Object.values(p.sections))
@@ -931,7 +936,7 @@ export default function mathExtension(pi: ExtensionAPI): void {
                                 }
                             }
                             finally {
-                                ctx.ui.notify(`Abstraction work used ${calls.usage.calls} model calls; reported cost $${calls.usage.reportedCost.toFixed(4)}`, "info");
+                                ctx.ui.notify(usageMessage("Abstraction work", calls), "info");
                             }
                             throw new Error("Use /math abstract <generalize|refactor|unify <ref1> <ref2> ...>");
                         }

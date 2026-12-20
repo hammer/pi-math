@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { Broker, BudgetError, sample, seededRandom, type Worker } from "../src/inference.ts";
+import { Broker, BudgetError, sample, seededRandom, type AuditRecord, type Worker } from "../src/inference.ts";
 import { ConfigSchema } from "../src/schema.ts";
 import { stageBudget, StageRunner } from "../src/tree.ts";
 const output = z.object({ value: z.number() }).strict();
@@ -144,9 +144,13 @@ test("a locally rejected draft is retried with its exact rejection reason before
             return { text: JSON.stringify({ verdict: "accept", summary: "Fixture review", issues: [], resolved: [] }) };
         } };
     const config = ConfigSchema.parse({ widths: [1], maxSectionAttempts: 2 });
-    const runner = new StageRunner(new Broker(worker, config), config);
+    const records: AuditRecord[] = [];
+    const runner = new StageRunner(new Broker(worker, config, async record => { records.push(record); }));
     const root = await runner.run("example", "Generate", {}, output, { validate: v => { if (v.value !== 7) throw new Error(`wrong value: ${v.value}`); } });
     assert.equal(root.value.value, 7);
+    assert.equal(records[0]?.error, "wrong value: 1");
+    assert.equal(records[0]?.response?.text, '{"value":1}');
+    assert.equal(records[1]?.error, null);
     assert.equal(runner.broker.usage.calls, 3); // initial draft, one corrected retry, one critic
 });
 test("a persistently rejected draft fails after bounded retries carrying the validator's reason", async () => {
@@ -194,4 +198,43 @@ test("transport failures are never retried", async () => {
     const runner = new StageRunner(new Broker(worker, config), config);
     await assert.rejects(runner.run("example", "Generate", {}, output), /Provider error/);
     assert.equal(calls, 1);
+});
+
+test("reviewers can resolve only exact inherited IDs and retry without regenerating the draft", async () => {
+    const objection = { id: "s-77335544-8822-4411-9090-631329998899-1-leaf-0-review-0-issue-0",
+        source: "critic", severity: "major" as const, scope: "artifact" as const, sections: [],
+        claim: "Only small examples", reason: "Need a general construction" };
+    const records: AuditRecord[] = [];
+    const worker: Worker = { async complete(r) {
+        if (r.role === "example/generate") return { text: '{"value":4}' };
+        const { resolved } = r.jsonSchema!.properties as { resolved: { items: { properties: { id: { enum: string[] } } } } };
+        assert.deepEqual(resolved.items.properties.id.enum, [objection.id]);
+        const retry = r.system.includes("rejected the previous draft");
+        const id = objection.id.slice(0, 10) + "-1-leaf-0-review-0-issue-0";
+        return { text: JSON.stringify({ verdict: "accept", summary: "Check", issues: [],
+            resolved: retry ? [] : [{ id, reason: "Wrong reference" }] }) };
+    } };
+    const config = ConfigSchema.parse({ widths: [1], maxSectionAttempts: 2 });
+    const runner = new StageRunner(new Broker(worker, config, async r => { records.push(r); }));
+    const result = await runner.run("example", "Test", {}, output, { inheritedObjections: [objection] });
+    assert.deepEqual(records.map(r => r.role), ["example/generate", "example/critic", "example/critic"]);
+    assert.match(records[1]!.error!, /unknown objection/);
+    assert.deepEqual(result.objections, [objection]);
+    assert.equal(runner.artifacts.length, 1);
+});
+
+test("bogus resolutions with no inherited objections never pass review or escape the call budget", async () => {
+    const worker: Worker = { async complete(r) {
+        if (r.role === "example/generate") return { text: '{"value":4}' };
+        const { resolved } = r.jsonSchema!.properties as { resolved: { maxItems: number } };
+        assert.equal(resolved.maxItems, 0);
+        return { text: JSON.stringify({ verdict: "accept", summary: "Check", issues: [], resolved: [{ id: "Lemma1", reason: "Unrelated" }] }) };
+    } };
+    for (const maxCalls of [2, 4]) {
+        const config = ConfigSchema.parse({ widths: [1], maxSectionAttempts: 2, maxCalls });
+        const runner = new StageRunner(new Broker(worker, config));
+        await assert.rejects(runner.run("example", "Test", {}, output), maxCalls === 2 ? /budget exhausted/ : /unknown objection/);
+        assert.equal(runner.broker.usage.calls, Math.min(3, maxCalls));
+        assert.equal(runner.artifacts.length, 0);
+    }
 });

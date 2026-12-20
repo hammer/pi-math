@@ -1,6 +1,6 @@
 # Model choices and settings
 
-Research date: **2026-09-19**. Start with [onboarding](ONBOARDING.md); this page explains the choices and configuration. The [preset manifest](../examples/providers/manifest.json) records identities, licenses, Pi version, runtime revision where pinned, sources, and validation status. All model/engine recipes still require live validation; mocked transport tests establish request behavior only.
+The **2026-09-19** [preset manifest](../examples/providers/manifest.json) records identities, licenses, Pi version, runtime revision where pinned, sources and validation status. Start with [onboarding](ONBOARDING.md). The built-in recipes still need live validation. A [separate Pochi experiment](ONBOARDING-VALIDATION.md#december-2026-pochi-field-test) exercised a custom configuration.
 
 ## Which models are worth evaluating?
 
@@ -33,6 +33,8 @@ The direct Kimi endpoint is `https://api.moonshot.ai/v1`, model `kimi-k3`. Its A
 Native DeepSeek V4.1 uses a numeric reasoning effort from 1 to 100, while a gateway uses its documented labels. Numeric settings here require an `openai-completions` model entry with `thinkingFormat: "deepseek"` and a V4.1 ID. The native number is serialized as a number. Do not send it to the OpenRouter preset. [DeepSeek card and usage](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash).
 
 ## Two configuration layers
+
+For a complete pair of files, see [FM-Pochi on vLLM](LOCAL-MODELS.md#fm-pochi-on-vllm). The example shows how to match a reasoning model's output cap, context and per-call timeout to the server.
 
 **Pi's `models.json`** defines a provider URL, auth reference, API format, model ID, model limits, and server compatibility. **pi-math's settings JSON** chooses worker roles, generation settings, and workflow budgets. Changing a context number in either file does not reconfigure the running server. Use the matching server launch options too.
 

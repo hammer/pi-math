@@ -10,6 +10,32 @@ import { SettingsSchema, emptyWorkbench, parseWorkbench } from "../src/workbench
 import { ConfigSchema } from "../src/schema.ts";
 
 async function temporary() { return mkdtemp(join(tmpdir(), "pi-math-setup-")); }
+test("custom Pochi settings load in Pi and allow an explicit long request timeout", async () => {
+    const dir = await temporary();
+    try {
+        const example = new URL("../examples/pochi/", import.meta.url);
+        const cfg = SettingsSchema.parse(JSON.parse(await readFile(new URL("settings.json", example), "utf8"))).inference;
+        assert.equal(cfg.localOnly, true);
+        assert.equal(cfg.timeoutMs, 900000);
+        const models = JSON.parse(await readFile(new URL("models.json", example), "utf8"));
+        assert.equal(models.providers["pochi-private"].apiKey, "POCHI_API_KEY");
+        const modelsPath = join(dir, "models.json");
+        await writeFile(modelsPath, JSON.stringify(models));
+        const runtime = await ModelRuntime.create({ modelsPath, authPath: join(dir, "auth.json"), modelsStorePath: join(dir, "store.json"), allowModelNetwork: false });
+        const registry = new ModelRegistry(runtime);
+        assert.equal(registry.getError(), undefined);
+        const model = registry.find("pochi-private", "fm-pochi-32b-imo26-225");
+        assert.ok(model);
+        const report = doctor({ model, modelRegistry: registry, scopedModels: [] }, cfg);
+        assert.ok(report.ok, JSON.stringify(report.checks));
+        assert.ok(report.workers.every(w => w.model === "pochi-private/fm-pochi-32b-imo26-225" && w.context === 65536 && w.maxOutputTokens === 32768));
+        assert.equal(ConfigSchema.parse({}).timeoutMs, 120000);
+        assert.equal(ConfigSchema.parse({ ...cfg, timeoutMs: 5400000 }).timeoutMs, 5400000);
+        assert.equal(ConfigSchema.safeParse({ ...cfg, timeoutMs: 86400001 }).success, false);
+        const tooLarge = doctor({ model, modelRegistry: registry, scopedModels: [] }, { ...cfg, maxOutputTokens: 128000 });
+        assert.equal(tooLarge.ok, false);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+});
 test("all presets load through published Pi and keep old settings/checkpoints readable", async () => {
     const dir = await temporary();
     try {

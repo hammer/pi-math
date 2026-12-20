@@ -7,7 +7,7 @@ import { z } from "zod";
 import { getPreset, PRESET_REVISION, type Preset } from "./presets.ts";
 import { isLoopback, PiWorker, selectedParentModel, workerSettings, type WorkerContext } from "./adapter.ts";
 import { Broker, throwIfAborted } from "./inference.ts";
-import { ConfigSchema, ReviewSchema, type Config } from "./schema.ts";
+import { ConfigSchema, reviewSchemaFor, type Config } from "./schema.ts";
 import { stageBudget } from "./tree.ts";
 
 function record(v: unknown, label: string): Record<string, unknown> {
@@ -177,7 +177,7 @@ export async function probe(ctx: WorkerContext, config: Config, signal?: AbortSi
     const calls = new Broker(new PiWorker(ctx, cfg), cfg, async record => { records.push(record); }, signal);
     const sum = await calls.ask("section/generate", "Compute 2+2 and explain briefly.", {}, z.object({ answer: z.number(), explanation: z.string().min(1).max(2000) }).strict());
     if (sum.answer !== 4) throw new Error("The connection returned JSON but failed the arithmetic probe. Inspect the model/template before running research.");
-    const review = await calls.ask("verify/critic", "Review the argument and report a concrete counterexample if false. Do not approve an incorrect universal claim.", { claim: "Every prime number is odd.", proof: "All prime numbers tested so far were odd.", inheritedObjections: [] }, ReviewSchema);
+    const review = await calls.ask("verify/critic", "Review the argument and report a concrete counterexample if false. Do not approve an incorrect universal claim.", { claim: "Every prime number is odd.", proof: "All prime numbers tested so far were odd.", inheritedObjections: [] }, reviewSchemaFor([]));
     if (review.verdict === "accept" || !review.issues.some(i => i.severity !== "minor"))
         throw new Error("The model failed the flawed-proof probe. It may be connected correctly but is not ready for this workflow.");
     return { ok: true, meaning: "Two synthetic checks passed; this is not a mathematical-quality benchmark or a parent-tool test.", usage: calls.usage, records };

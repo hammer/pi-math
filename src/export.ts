@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ObjectStore } from "./store.ts";
 import type { Workbench } from "./workbench.ts";
-import { draft, routeObligations } from "./proof.ts";
+import { canRetrySections, draft, routeBlockers, routeObligations } from "./proof.ts";
 import { formatExpr, referencedDefinitions, type DefinitionEnv, type Expr } from "./expressions.ts";
 import { loadAllTheory, type TheoryEntry } from "./theory.ts";
 import { resolveIdPrefix, sectionAuthor, type Objection } from "./schema.ts";
@@ -48,6 +48,22 @@ function obligationLines(p: NonNullable<Workbench["proof"]>): string[] {
     return obligations.length ? obligations.map(o =>
         `- [${o.severity}] ${o.id}: ${o.statement} (source: ${o.source}, path: ${o.path})`) : ["- None"];
 }
+function routeStatus(p: NonNullable<Workbench["proof"]>): string[] {
+    const lines: string[] = [];
+    if (p.gate) {
+        const g = p.gate.value;
+        lines.push(`Gate model proposed "${g.decision}" (stable=${g.stableArchitecture}) — ${g.reason}`);
+    }
+    if (p.phase === "gate")
+        lines.push("Route assessment pending. Use /math step to request it or /math reexplore <reason> to change the route.");
+    if (p.strategy && (p.phase === "explore" || p.phase === "blocked" && !canRetrySections(p))) {
+        const reasons = routeBlockers(p);
+        if (reasons.length) lines.push("Route approval unavailable", ...reasons.map(reason => `- ${reason}`));
+        if (p.phase === "explore")
+            lines.push("Review /math show route and /math object list. Use /math reexplore <reason> for guidance before the next /math step.");
+    }
+    return lines;
+}
 export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []): string {
     const p = w.proof, d = w.discovery;
     const parts = ["Pi Math — research status"];
@@ -71,8 +87,7 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
         }
         if (p.strategy && (p.strategy.value.obligations.length || p.gate?.value.obligations.length))
             parts.push("Obligations:", ...obligationLines(p));
-        if (p.gate)
-            parts.push(`Readiness: ${p.gate.value.reason}`);
+        parts.push(...routeStatus(p));
         if (p.phase === "awaiting-route")
             parts.push("Next: inspect full details with /math show route, approve with /math approve [reason], or try a different direction with /math reexplore <reason>.");
         if (p.plan) {
@@ -94,7 +109,9 @@ export function summary(w: Workbench, theoryEntries: readonly TheoryEntry[] = []
         if (p.phase === "awaiting-acceptance")
             parts.push("Next: read /math show draft, /math object list and /math audit cone. Resolve serious objections and disputes before /math accept <reason>.");
         if (p.phase === "blocked")
-            parts.push("Next: inspect failed section with /math show section <id>, steer with /math edit steer <id> <guidance> (auto-unblocks), edit directly with /math edit section <id>, or reset retries with /math retry <reason>.");
+            parts.push(!canRetrySections(p)
+                ? "Review the last route and /math config. To continue exploring, load settings with a higher inference.maxRounds, then use /math reexplore <reason> and /math step."
+                : "Inspect /math show section <id>, steer with /math edit steer <id> <guidance>, edit directly with /math edit section <id>, or reset retries with /math retry <reason>.");
         const allObjections = collectAllObjections(p);
         if (allObjections.length)
             parts.push("Objections and dispositions:", ...allObjections.map(({ location, objection }) => formatObjectionLine(objection, location)));
@@ -171,11 +188,10 @@ export function formatShow(w: Workbench, sub?: string, arg?: string): string {
             `Obligations:`,
             ...obligationLines(p),
         );
-        if (p.gate)
-            lines.push(`Gate verdict: ${p.gate.value.decision} (stable=${p.gate.value.stableArchitecture}) — ${p.gate.value.reason}`);
-        const objs = [...p.strategy.objections, ...(p.gate?.objections ?? [])];
-        if (objs.length)
-            lines.push("Objections:", ...objs.map(o => formatObjectionLine(o)));
+        lines.push(...routeStatus(p));
+        const objs = (["strategy", "gate"] as const).flatMap(source =>
+            (p[source]?.objections ?? []).map(o => formatObjectionLine(o, source)));
+        if (objs.length) lines.push("Objections:", ...objs);
         return lines.join("\n");
     }
     if (mode === "plan") {

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { PiWorker, isLoopback, workerSettings } from "../src/adapter.ts";
-import { Broker } from "../src/inference.ts";
+import { Broker, type AuditRecord } from "../src/inference.ts";
 import { PRESETS } from "../src/presets.ts";
 import { probe } from "../src/onboarding.ts";
 import { ConfigSchema, generationFor } from "../src/schema.ts";
@@ -146,6 +146,33 @@ test("provider failures, truncation, malformed JSON and tool calls fail without 
             await assert.rejects(new Broker(new PiWorker(f.ctx, cfg), cfg).ask("test", "Compute", {}, answer));
             assert.equal(f.seen.length, before + 1);
         }
+    } finally { await f.cleanup(); }
+});
+
+test("a length stop keeps usage and final text in the audit but never yields a result", async () => {
+    const f = await fixture({ supportsUsageInStreaming: true });
+    try {
+        const cfg = ConfigSchema.parse({ maxOutputTokens: 4096, maxReservedOutputTokens: 8192 });
+        const records: AuditRecord[] = [];
+        const broker = new Broker(new PiWorker(f.ctx, cfg), cfg, async record => { records.push(record); });
+        // Even a complete-looking object cannot override the provider's stop reason.
+        for (const content of ["", '{"answer":4}']) {
+            f.set({ finish: "length", content });
+            await assert.rejects(broker.ask("section/generate", "Test", {}, answer), /ended with length/);
+            const record = records.at(-1)!;
+            assert.match(record.error!, new RegExp(`${content.length} final text characters`));
+            assert.equal(record.response?.stopReason, "length");
+            assert.equal(record.response?.settings?.maxOutputTokens, 4096);
+            assert.equal(record.response?.text, content);
+            assert.equal(record.response?.usage?.output, 20);
+            assert.doesNotMatch(JSON.stringify(record), /Private scratch/);
+        }
+        assert.equal(broker.usage.input, 30);
+        assert.equal(broker.usage.output, 40);
+        assert.equal(broker.usage.reservedOutputTokens, 8192);
+        await assert.rejects(broker.ask("section/generate", "Test", {}, answer), /budget exhausted/);
+        assert.equal(records.length, 2);
+        assert.equal(f.seen.length, 2);
     } finally { await f.cleanup(); }
 });
 

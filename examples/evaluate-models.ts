@@ -22,14 +22,17 @@ if (values.help) {
         base = SettingsSchema.parse(JSON.parse(await readFile(values.settings, "utf8"))).inference;
     }
     const cfg = evaluationConfig(base, generation.maxOutputTokens ?? 4096, generation.reasoning);
-    const plan = { revision: EVALUATION_REVISION, preset: preset.id, presetRevision: PRESET_REVISION, tasks: EVALUATION_TASKS.map(t => ({ id: t.id, role: t.role })), maxCalls: cfg.maxCalls, maxReservedOutputTokens: cfg.maxReservedOutputTokens, outputPerCall: cfg.maxOutputTokens, concurrency: 1, config: cfg, live: values.live };
+    const parent = cfg.models.default ?? preset.model;
+    const plan = { revision: EVALUATION_REVISION, preset: values.settings ? null : preset.id,
+        presetRevision: values.settings ? null : PRESET_REVISION, parent,
+        tasks: EVALUATION_TASKS.map(t => ({ id: t.id, role: t.role })), maxCalls: cfg.maxCalls, maxReservedOutputTokens: cfg.maxReservedOutputTokens, outputPerCall: cfg.maxOutputTokens, concurrency: 1, config: cfg, live: values.live };
     console.log(JSON.stringify(plan, null, 2));
     if (!values.live) console.log("Dry run only. No files changed; no model requests sent.");
     else {
         if (!values.out || !values.label?.trim()) throw new Error("Live evaluation requires --out <new.json> and --label describing the actual weights/runtime/hardware or hosted route.");
         const runtime = await ModelRuntime.create({ allowModelNetwork: false });
         const registry = new ModelRegistry(runtime);
-        const ctx = { model: registry.find(preset.model.provider, preset.model.id), modelRegistry: registry, scopedModels: [] };
+        const ctx = { model: registry.find(parent.provider, parent.id), modelRegistry: registry, scopedModels: [] };
         const diagnostics = doctor(ctx, cfg);
         if (!diagnostics.ok) throw new Error(diagnostics.checks.filter(c => c.level === "error").map(c => c.message).join("\n"));
         const destination = resolve(values.out);

@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Model, ModelsApiStreamOptions } from "@earendil-works/pi-ai";
-import type { Worker, WorkerRequest, WorkerResponse } from "./inference.ts";
+import { WorkerResponseError, type Worker, type WorkerRequest, type WorkerResponse } from "./inference.ts";
 import { generationFor, type Config, type Generation } from "./schema.ts";
 
 export type WorkerContext = Pick<ExtensionContext, "model" | "modelRegistry" | "scopedModels">;
@@ -179,18 +179,25 @@ export class PiWorker implements Worker {
             systemPrompt: request.system,
             messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }], tools: [],
         }, options);
+        const origin = model.baseUrl ? (() => { try { return new URL(model.baseUrl).origin; } catch { return null; } })() : null;
+        // Only final-answer blocks belong in Pi Math's audit, including on truncation.
+        const text = response.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+        const result: WorkerResponse = {
+            text, stopReason: response.stopReason, model: `${response.provider}/${response.model}`,
+            settings: { requestedModel: `${model.provider}/${model.id}`, endpointOrigin: origin, reasoning, generation: g, maxOutputTokens: request.maxOutputTokens, inputEstimate, inputEstimation: "utf8-bytes-plus-256", contextWindow: Number.isFinite(contextWindow) ? contextWindow : null, localOnly: this.config.localOnly, sampling, structuredOutput: g.structuredOutput ?? "prompt" },
+            usage: { input: response.usage.input + response.usage.cacheRead + response.usage.cacheWrite, output: response.usage.output, cost: response.usage.cost.total },
+        };
         if (response.stopReason !== "stop") {
-            const origin = model.baseUrl ? (() => { try { return new URL(model.baseUrl).origin; } catch { return null; } })() : null;
             const rawDetail = typeof (response as { errorMessage?: unknown }).errorMessage === "string" ? redactErrorDetail((response as { errorMessage: string }).errorMessage) : "";
             const detail = rawDetail ? `: ${rawDetail}` : "";
             const target = `${model.provider}/${model.id}${origin ? ` (${origin})` : ""}`;
-            throw new Error(`Research worker ended with ${response.stopReason} [${target}]${detail}. ${response.stopReason === "length" ? "Reasoning may have consumed the output budget; increase the combined cap or reduce effort." : "Run /math doctor and check server/auth/model compatibility."}`);
+            const hint = response.stopReason === "length"
+                ? `Reported ${response.usage.output} generated tokens, cap ${request.maxOutputTokens}, ${text.length} final text characters. Reasoning shares the output budget. Check the context and timeout before raising the cap.`
+                : "Run /math doctor and check server/auth/model compatibility.";
+            throw new WorkerResponseError(`Research worker ended with ${response.stopReason} [${target}]${detail}. ${hint}`, result);
         }
-        if (response.content.some(c => c.type === "toolCall")) throw new Error("Tool calls are not allowed in isolated research workers");
-        const text = response.content.filter(c => c.type === "text").map(c => c.text).join("\n");
-        if (!text.trim()) throw new Error("The model returned no final answer. Check reasoning/output limits and the server's reasoning parser.");
-        return { text, model: `${response.provider}/${response.model}`,
-            settings: { requestedModel: `${model.provider}/${model.id}`, endpointOrigin: model.baseUrl ? new URL(model.baseUrl).origin : null, reasoning, generation: g, maxOutputTokens: request.maxOutputTokens, inputEstimate, inputEstimation: "utf8-bytes-plus-256", contextWindow: Number.isFinite(contextWindow) ? contextWindow : null, localOnly: this.config.localOnly, sampling, structuredOutput: g.structuredOutput ?? "prompt" },
-            usage: { input: response.usage.input + response.usage.cacheRead + response.usage.cacheWrite, output: response.usage.output, cost: response.usage.cost.total } };
+        if (response.content.some(c => c.type === "toolCall")) throw new WorkerResponseError("Tool calls are not allowed in isolated research workers", result);
+        if (!text.trim()) throw new WorkerResponseError("The model returned no final answer. Check reasoning/output limits and the server's reasoning parser.", result);
+        return result;
     }
 }

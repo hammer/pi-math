@@ -65,7 +65,7 @@ Try the sum of the first n odd integers. If Pi already has an authenticated mode
 /math show route
 ```
 
-The following decisions fit one scripted run. Inspect what your model actually proposes before each decision.
+The following decisions fit one scripted run. Inspect what your model actually proposes before each decision. If the phase returns to `explore`, follow the [worked recovery example](docs/ONBOARDING.md#when-a-route-returns-to-exploration) before spending another round.
 
 **Route.** Induct on the number of terms. Check that the next odd term is the difference between consecutive squares.
 

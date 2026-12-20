@@ -48,3 +48,19 @@ GitHub Actions runs the same credential-free checks on Node **22.19.0** and **24
 - Output reservations do not provide a dollar cap, deterministic generation, or a mathematical correctness guarantee. A completed natural-language proof remains separate from an executed formal certificate.
 
 Keep issue #9 open for real hosted/local smoke evidence and broader human-reviewed model recommendations. Do not change a preset's validation status without recording the exact model/runtime/hardware and results.
+
+## December 2026 Pochi field test
+
+On **2026-12-19**, an agent ran three interactive Pi sessions at [`7c76174`](https://github.com/hammer/pi-math/tree/7c76174) with Pochi as the selected parent and worker. The agent used slash commands and supplied guidance during each session. The [custom configuration](LOCAL-MODELS.md#fm-pochi-on-vllm) used BF16 step 225 on one H200 with vLLM 0.25.1, Olmo3Sink `463682bb`, FlashAttention 3, the `deepseek_r1` parser and native JSON schema. Worker settings were temperature 1, top-p 0.95, 65,536 context, 32,768 combined output tokens and a 900 s timeout. Each session used one candidate and one reviewer. Some sessions overlapped.
+
+| Interactive problem | Outcome after feedback | Saved phase | Calls | Generated tokens |
+| --- | --- | --- | ---: | ---: |
+| [Tree leaf bound](https://github.com/hammer/pi-math/issues/24#issuecomment-7876052197) | Sharp bound and construction. A stale objection and major obligations remained. | `explore`, round 2 | 14 | 76,671 |
+| [Uniform convergence](https://github.com/hammer/pi-math/issues/24#issuecomment-7876403427) | Valid route and examples. The curator added a false witness. | `explore`, round 1 | 8 | 127,739 |
+| [Minimum enclosing ball](https://github.com/hammer/pi-math/issues/24#issuecomment-7876812805) | The critic caught an invalid comparison of upper bounds. The agent paused before gate assessment. | `gate`, round 1 | 7 | 138,519 |
+
+All three checkpoints reloaded. Their exported audit records and artifacts matched the stored objects. The [separate comparison](EVALUATION.md#score-a-proof-one-claim-at-a-time) added three direct proof calls and two fresh reviews. Token totals include failed requests recovered from private traces.
+
+No session reached route approval. These runs leave decomposition, final acceptance, independent human grading and autonomous parent tool use untested. They provide evidence for the custom Pochi setup only. The built-in `local-vllm` recipe uses different weights and hardware. The fixes motivated by this run have separate regression tests. See [issue #24](https://github.com/hammer/pi-math/issues/24) for methods and interventions.
+
+**Offline follow-up, 2026-12-20.** Replaying final text, stop reasons and usage from all 34 requests through Pi's HTTP client and the updated adapter reproduced the server totals of 87,159 input and 407,414 generated tokens. All four length stops remained errors. The updated status and route views loaded the three saved workbenches. This replay checks accounting and compatibility. The effect of the changed prompts and schemas on live model answers remains unmeasured.

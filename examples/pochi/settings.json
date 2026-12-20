@@ -1,0 +1,32 @@
+{
+  "inference": {
+    "widths": [1],
+    "sampleSize": 1,
+    "reviewers": 1,
+    "concurrency": 1,
+    "maxCalls": 32,
+    "maxOutputTokens": 32768,
+    "maxReservedOutputTokens": 1048576,
+    "maxInputChars": 240000,
+    "timeoutMs": 900000,
+    "maxSectionAttempts": 3,
+    "maxRounds": 5,
+    "seed": 1729,
+    "models": {
+      "default": { "provider": "pochi-private", "id": "fm-pochi-32b-imo26-225" }
+    },
+    "generation": {
+      "default": {
+        "reasoning": "default",
+        "structuredOutput": "json-schema",
+        "temperature": 1,
+        "topP": 0.95,
+        "contextWindow": 65536
+      }
+    },
+    "localOnly": true
+  },
+  "discoveryPolicy": "model",
+  "discoveryRounds": 10,
+  "lean": null
+}
