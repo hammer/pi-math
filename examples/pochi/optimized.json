@@ -7,7 +7,7 @@
         "temperature": 1,
         "topP": 0.95,
         "contextWindow": 32768,
-        "structuredOutput": "json-schema-compact"
+        "structuredOutput": "json-schema"
       }
     },
     "localOnly": true,

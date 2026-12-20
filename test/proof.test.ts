@@ -85,9 +85,9 @@ test("Pochi's optimized settings run independent sections together and wait for 
     const load = async (name: string) => JSON.parse(await readFile(new URL(`../examples/pochi/${name}.json`, import.meta.url), "utf8")).inference;
     const baseline = await load("math");
     const optimized = await load("optimized");
-    baseline.concurrency = 4;
-    baseline.generation.default.structuredOutput = "json-schema-compact";
-    assert.deepEqual(optimized, baseline);
+    assert.equal(baseline.concurrency, 1);
+    assert.equal(baseline.generation.default.structuredOutput, "json-schema");
+    assert.deepEqual(optimized, { ...baseline, concurrency: 4 });
     const state = newResearch("Even sum", [], optimized);
     const delegate = fake();
     const reviewed = new Set<string>();
