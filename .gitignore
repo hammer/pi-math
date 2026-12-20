@@ -5,3 +5,4 @@ coverage/
 *.tgz
 test-output/
 .env
+__pycache__/

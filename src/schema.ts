@@ -127,7 +127,7 @@ export const GenerationSchema = z.object({
     topP: z.number().min(0).max(1).optional(),
     topK: z.number().int().min(0).max(1000).optional(),
     minP: z.number().min(0).max(1).optional(),
-    structuredOutput: z.enum(["prompt", "json-schema"]).optional(),
+    structuredOutput: z.enum(["prompt", "json-schema", "json-schema-compact"]).optional(),
 }).strict();
 export type Generation = z.infer<typeof GenerationSchema>;
 /** More specific fields override less specific fields; model selection remains separate. */

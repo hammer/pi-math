@@ -168,3 +168,113 @@ Pi Math stops on truncation. It does not automatically continue a partial JSON r
 A read-only terminal check such as `curl http://127.0.0.1:8080/v1/models` lists served IDs without generating text; substitute 11434, 1234, or 8000 for your engine. It does not prove what weights are behind an alias. Never put a remote URL into a local-only preset to work around a failing server.
 
 After the two-call probe, complete the small theorem in the beginner guide. Then use [the six-task evaluation](EVALUATION.md) to inspect valid-proof review, false-proof rejection, missing hypotheses, repair, and an exactly checked counterexample. Record peak memory and wall time on your own machine. Keep model revision, quantization filename, runtime version, context, and effort with each result; changing any one of them creates a different experiment.
+
+## Benchmark Pochi on Nebius
+
+The optional [serving example](../examples/pochi) is for a **dedicated benchmark host**. Treat the tuning settings as experiments until you measure them on your hardware and review mathematical quality. The scripts never provision, resize, start or stop a VM. Set a spending limit and arrange independent shutdown before using paid hardware. Leave existing Pi profiles, endpoints, proof sessions and caches alone.
+
+Preview both sides offline from a source checkout with dependencies installed and Python 3.11+ on Linux. These commands need no checkpoint, GPU, Docker daemon or credentials.
+
+```sh
+python3 -B examples/pochi/serve.py --mode decode --sequences 2 --interactivity
+npm run benchmark:serving -- --workload tasks --concurrency 1
+python3 -B test/pochi_test.py
+```
+
+### Prepare a baseline
+
+Use a private Linux host with an idle supported NVIDIA GPU, enough VRAM for BF16 weights, KV cache and workspace, Docker with BuildKit, NVIDIA Container Toolkit and `nvidia-smi`. Start with Hopper and confirm sink-aware FlashAttention is active. The [Pochi authors](https://github.com/fieldsmodelorg/pochi-imo26) provide a [pinned Olmo3Sink plugin](https://github.com/fieldsmodelorg/pochi-imo26/tree/463682bbf4137dac6366246ee7aefa1b0d0a4a68/vllm_patches). The image installs it once with vLLM 0.25.1 and selects the V1 runner. Reject a launch with missing sink support or a mismatched parser. Verify that thinking is separated from the JSON answer on the public tasks.
+
+1. Prepare the `opd-32b-bf16-step-225` directory from the [pinned IMO26 checkpoint](https://huggingface.co/fieldsmodelorg/FM-Pochi-32B-IMO26/tree/f14030d3c65e1ed59e4e70477297053fc9a75151/opd-32b-bf16-step-225). Set `MODEL` to a dedicated, immutable disk directory of regular files with the model, tokenizer and chat template. Keep only the required `.json`, `.jinja` and `.safetensors` files there. Materialize symlinks and keep download metadata elsewhere.
+2. Use the bundled [target manifest](../examples/pochi/target-manifest.json) for this revision. It lists 20 files totaling 60.60 GiB. The [draft manifest](../examples/pochi/draft-manifest.json) adds 4.49 GiB on disk. The manifests use Hugging Face's SHA-256 values for LFS objects and SHA-256 computed over Git blob contents checked against the pinned Git object IDs for smaller files. Keep keys, cache and logs outside the repository.
+3. Build once before the timed trials. Record the base image digest and resulting image ID privately. For a rebuild use `--build-arg BASE=...` with the reviewed digest. Save the new private state directory on persistent storage for restarts.
+
+```sh
+umask 077
+STATE=$(mktemp -d "$HOME/pochi-bench.XXXXXXXX")
+openssl rand -hex 32 > "$STATE/api-key"
+docker build -t pochi-local:benchmark examples/pochi
+```
+
+For another revision, independently verify the upstream files first. Generate a separate manifest once with `python3 -B examples/pochi/stage.py "$MODEL" > "$STATE/other.json"`. Regenerating it at every boot would accept damaged weights and add a cold read.
+
+Start the foreground benchmark server on the dedicated host. It uses GPU 0, loopback port 8100, context 32768, one sequence, prefix caching and eager execution. Verify the GPU is free first. The launcher checks port availability and avoids pulling an image during startup.
+
+```sh
+python3 -B examples/pochi/serve.py --live --disk "$MODEL" --manifest examples/pochi/target-manifest.json \
+  --cache "$STATE/cache" --key-file "$STATE/api-key" --mode eager --sequences 1 \
+  > "$STATE/eager.jsonl" 2> "$STATE/eager.log"
+```
+
+Use a new log name for every run. Watch the milestones file in a second terminal. Wait for `authenticated_ready`, which requires both rejection without a key and an authenticated model listing. Keep stderr private. Check engine logs for compatibility failures. Startup markers depend on the runtime's log format.
+
+### Try the combined profile
+
+After collecting the baseline, stop the foreground server. Set `DRAFT` to a new directory on persistent storage. The optional downloader uses anonymous HTTPS with `curl` and verifies all seven files before publishing the directory. Download it once. If the host cannot reach Hugging Face, run the downloader elsewhere and transfer only the verified directory. The launcher verifies it again. Match file ownership to the launcher's user and group. The container drops all capabilities so even root inside the container needs read access to each file and search permission on each directory.
+
+```sh
+DRAFT="$STATE/draft"
+python3 -B examples/pochi/fetch_draft.py --live "$DRAFT"
+python3 -B examples/pochi/serve.py --live --optimized \
+  --disk "$MODEL" --manifest examples/pochi/target-manifest.json \
+  --cache "$STATE/cache" --key-file "$STATE/api-key" \
+  --draft "$DRAFT" --draft-manifest examples/pochi/draft-manifest.json \
+  > "$STATE/optimized.jsonl" 2> "$STATE/optimized.log"
+```
+
+`--optimized` sets decode-only CUDA graphs, interactivity, 32-token cache blocks and four server sequences. Explicit flags override each setting. Omit both draft flags to isolate the target model. For a private mirror, add the [object storage options](#change-one-factor-per-trial) to either launch. Measure the cost of checking the draft on a cold disk.
+
+The draft flags also select the [Pochi scheduler](../examples/pochi/pochi_scheduler.py) and synchronous scheduling. In vLLM 0.25.1, a speculative block can cross the reasoning boundary and leave the JSON grammar out of sync. For structured requests the scheduler cuts unverified proposals just before `</think>`. Only the target can emit that marker, at the end of a decoding step. Normal sampling resumes with the answer grammar on the next step. This integration uses the V1 scheduler API of the pinned version. Check for grammar errors and run both prompt modes through the evaluation after any runtime change. Keep strict local validation enabled.
+
+Use [benchmark-models.json](../examples/pochi/benchmark-models.json) in the isolated profile described below. This example has its own model alias and port, separate from [the standard Pochi example](#fm-pochi-on-vllm). For a fresh proof project load [optimized.json](../examples/pochi/optimized.json) with `/math config examples/pochi/optimized.json`. This sets compact schema instructions and up to four concurrent Pi workers. To keep an existing project’s models, budgets and other settings, change only `inference.concurrency` and the relevant `structuredOutput` modes in a copy of that project’s settings.
+
+Confirm the active workers in `/math doctor` before starting a fresh proof. Existing proofs retain their saved configuration. The broker can schedule independent sections and reviewers concurrently. Reviews wait for their drafts, dependent sections wait for accepted prerequisites, and reservations remain shared. The six-case quality evaluation stays sequential. For serving benchmarks, choose client concurrency explicitly with `--concurrency 4`. Lower both limits together if preemptions or queueing increase.
+
+### Send bounded requests
+
+Use a separate client shell on the host or a private SSH tunnel, for example `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8100:127.0.0.1:8100 "$BENCH_HOST"`. Set `KEY_FILE` to the client's protected copy of the same disposable key. Keep shell tracing off. Use a new Pi profile and report directory for these commands.
+
+```sh
+umask 077
+export PI_CODING_AGENT_DIR="$(mktemp -d)"
+cp examples/pochi/benchmark-models.json "$PI_CODING_AGENT_DIR/models.json"
+export PI_MATH_BENCHMARK_KEY="$(cat "$KEY_FILE")"
+REPORTS=$(mktemp -d "$HOME/pochi-reports.XXXXXXXX")
+npm run benchmark:serving -- --live --settings examples/pochi/math.json --out "$REPORTS/eager.json" \
+  --workload tasks --concurrency 1 --repetitions 1 --deadline-seconds 600
+```
+
+Follow the [comparison protocol](EVALUATION.md#benchmark-serving) for warm-up, shared versus unique prefixes, and the 1/2/4 concurrency sweep. Use a private six-case evaluation for each finalist. Set `RUN_LABEL` to the actual checkpoint, precision, runtime and hardware. The settings file supplies the benchmark worker model.
+
+```sh
+npm run evaluate -- --preset local-vllm --settings examples/pochi/math.json --live \
+  --label "$RUN_LABEL" --out "$REPORTS/quality.json"
+```
+
+### Change one factor per trial
+
+| Experiment | Launcher change and check |
+| --- | --- |
+| Disk | Compare [Nebius disk sizes and performance](https://docs.nebius.com/compute/storage/types#disk-performance) on separate test disks. Measure `--prefetch` separately. Disk verification reads every file and can warm the OS page cache. Include it in startup time. |
+| Object storage | Add `--source "$SOURCE" --region "$REGION" --ram "$RAM"` as described below. Inspect the actual path used before counting a successful trial. |
+| Graphs | Replace `--mode eager` with `--mode graphs` for engine defaults, then `--mode decode` for [decode-only capture](https://docs.vllm.ai/en/v0.25.1/design/cuda_graphs/). Compare first compile and restart with the same cache. Check peak VRAM and graph capture cost. |
+| Latency | Try [`--interactivity`](https://docs.vllm.ai/en/v0.25.1/configuration/engine_args/) on its own. Compare `--no-prefix-cache` separately. Charge client `--warmup` to the wait for the first validated answer. |
+| Prefix reuse | Compare `--block-size 32` against the default 256 with [full and compact prompts](EVALUATION.md#compare-prompt-and-cache-settings). The launcher enables [prompt token details](https://docs.vllm.ai/en/v0.25.1/cli/serve/) for cache measurements. Check observed hits and decode speed together. |
+| Batching | Try `--sequences 2` and `4` within available memory. Check queueing, preemptions, aggregate output tokens per second and per-request latency. |
+| Speculation | Prepare the [matching DFlash draft](https://huggingface.co/fieldsmodelorg/FM-Pochi-32B-ProofPilot/tree/87707b8030800b1e531b78c9823cb80a63d66e5e/dflash-32b-draft-v2test-phaseL) on disk. Add `--draft "$DRAFT" --draft-manifest examples/pochi/draft-manifest.json`. This tests ten proposed tokens at the example context without the optional upstream long-context patch. Check acceptance, extra memory and startup, short and long decode speed, JSON and proof quality. |
+
+For RAM staging, mirror the verified target files under a private same-region `s3://bucket/prefix` named by `SOURCE`. Set `REGION` to the bucket region and `RAM` to an existing bounded tmpfs with `findmnt` available. Check host and cgroup limits separately. Both free tmpfs space and available host RAM must accommodate the manifest size plus `--reserve-gib` (16 by default). Raise the reserve for other memory needs. Each file has a 120-second timeout by default.
+
+Choose one method for reading objects. The default is two files at a time (`--jobs 2`).
+
+- On a Nebius VM, add `--vm-identity` to use an [attached service account](https://docs.nebius.com/compute/virtual-machines/instance-metadata). Grant only `storage.object-viewer` on the checkpoint prefix through a [bucket policy](https://docs.nebius.com/object-storage/buckets/bucket-policy). The host reads a short-lived token from VM metadata and writes HTTPS ranges directly to tmpfs. Try `--streams 10` per file with `--jobs 2`, then six streams with four files. For [aligned reads](https://docs.nebius.com/object-storage/performance-cost-best-practices), use 32 MiB parts when uploading.
+- On an existing host without an attached account, use `--access-token-stdin` with the same prefix-restricted reader. From a trusted controller, pipe the output of [service account impersonation](https://docs.nebius.com/iam/service-accounts/impersonation) through host-key-verified SSH to the launcher. Use `nebius iam get-access-token --impersonate-service-account-id "$READER_ID"` after verifying the identity with `iam whoami`. Keep shell tracing off. Never pass an account owner's token or put credentials in command arguments, unit files or the container. This uses the same parallel reader as `--vm-identity`.
+- Otherwise use an isolated, read-only [AWS CLI profile for Nebius](https://docs.nebius.com/object-storage/interfaces/aws-cli) on the host. Set concurrency and part size in the CLI's [multipart transfer settings](https://docs.aws.amazon.com/cli/latest/topic/s3-config.html).
+
+Only a fully verified directory is mounted read-only. Low memory, timeout or checksum failure triggers full disk verification. A bad fallback aborts startup. Count `ram_verified` and `disk_verified` separately. RAM files remain until server exit. The private [compilation cache](https://docs.vllm.ai/en/v0.25.1/design/torch_compile/) is keyed by image, GPU type and driver, target and draft manifests, draft scheduler and engine flags. Use an empty cache root for cold compilation. A populated directory alone does not prove a cache hit.
+
+### Interpret startup and roll back
+
+Record VM start, guest reachability and first valid response from one controller clock. Compare stopped-to-ready starts separately from process restarts. Use `bootSeconds` differences within one boot to locate staging, container initialization, weight load, device load, compilation, capture and authenticated readiness. Mark unavailable events as missing. Use end-to-end elapsed time for totals because phases can overlap. Track bytes divided by transfer and verification time, peak host RAM, GPU memory, and failed attempts. Include [storage and request charges](https://docs.nebius.com/object-storage/resources/pricing). Divide added fixed monthly cost by net savings per start for the break-even starts per month. Net savings equal billable GPU seconds saved times price per second less extra per-start charges. There is no break-even if net savings are zero or negative.
+
+Stop the client and foreground launcher with Ctrl-C. Verify its benchmark container exited, close the tunnel and discard the temporary key and profile. To retry the baseline, omit object storage, draft and tuning flags, restore eager mode and one sequence, and use a fresh cache directory if needed. Stop the dedicated VM separately and check for retained billable storage. Leave production defaults unchanged until a combined retest and mathematical review pass.

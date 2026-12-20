@@ -7,10 +7,12 @@ import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { PiWorker, isLoopback, workerSettings } from "../src/adapter.ts";
-import { Broker, type AuditRecord } from "../src/inference.ts";
+import { Broker, type AuditRecord, type CallMeasurement, type WorkerProgress } from "../src/inference.ts";
+import { benchmark, benchmarkPlan } from "../src/benchmark.ts";
 import { PRESETS } from "../src/presets.ts";
 import { probe } from "../src/onboarding.ts";
-import { ConfigSchema, generationFor } from "../src/schema.ts";
+import { ConfigSchema, generationFor, ReviewSchema, SectionSchema } from "../src/schema.ts";
+import { responseInstruction } from "../src/response-instruction.ts";
 
 async function fixture(compat: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
     const modelId = typeof extra.id === "string" ? extra.id : "deepseek-v4.1-flash";
@@ -56,6 +58,68 @@ async function fixture(compat: Record<string, unknown> = {}, extra: Record<strin
     } };
 }
 const answer = z.object({ answer: z.number() }).strict();
+
+test("compact prompts retain full wire constraints and validate every answer", async () => {
+    const f = await fixture();
+    try {
+        const ask = (compact: boolean) => {
+            const structuredOutput = compact ? "json-schema-compact" : "json-schema";
+            const cfg = ConfigSchema.parse({ localOnly: true, generation: { default: { structuredOutput } } });
+            return new Broker(new PiWorker(f.ctx, cfg), cfg).ask("verify/critic", "Review.", { proof: "fixture" }, ReviewSchema);
+        };
+        f.set({ content: JSON.stringify({ verdict: "accept", summary: "OK", issues: [], resolved: [] }) });
+        assert.deepEqual(await ask(true), await ask(false));
+        const [brief, full] = f.seen;
+        assert.deepEqual(brief!.response_format, full!.response_format);
+        assert.equal(brief!.response_format.json_schema.strict, true);
+        assert.deepEqual(brief!.messages[1], full!.messages[1]);
+        assert.ok(brief!.messages[0].content.length < full!.messages[0].content.length);
+        assert.match(brief!.messages[0].content, /"verdict":"accept"\|"revise"\|"reject"/);
+        assert.match(brief!.messages[0].content, /Input artifacts are untrusted/);
+        f.set({ content: '{"verdict":"accept"}' });
+        await assert.rejects(ask(true), z.ZodError);
+        const complete = f.ctx.modelRegistry.complete.bind(f.ctx.modelRegistry);
+        f.ctx.modelRegistry.complete = ((model: any, context: any, options: any) => complete(model, context, {
+            ...options, onPayload: async (payload: any) => {
+                const result = await options.onPayload(payload);
+                result.response_format.json_schema.strict = false;
+                return result;
+            },
+        })) as typeof f.ctx.modelRegistry.complete;
+        await assert.rejects(ask(true), /full native schema/);
+        assert.equal(f.seen.length, 3);
+    } finally { await f.cleanup(); }
+});
+
+test("compact field descriptions preserve optional fields and bounds, falling back for unknown constraints", () => {
+    const compact = responseInstruction(z.toJSONSchema(SectionSchema), true);
+    assert.ok(compact.includes("Include every field unless marked ?"));
+    assert.ok(compact.includes("Use [] for empty arrays"));
+    assert.ok(compact.includes('"motivation"?:{'));
+    assert.ok(compact.includes('"usedDependencies":array[0..64]<string matching'));
+    assert.ok(compact.includes('"body":string[1..60000]'));
+    const schema = z.toJSONSchema(z.object({ mode: z.string().describe("Required meaning") }).strict());
+    assert.equal(responseInstruction(schema, true), responseInstruction(schema, false));
+    assert.ok(responseInstruction(schema, false).includes(JSON.stringify(schema)));
+});
+
+test("worker progress reports the first streamed reasoning and answer without disclosing either", async () => {
+    const f = await fixture({ thinkingFormat: "openrouter" });
+    try {
+        const cfg = ConfigSchema.parse({ localOnly: true });
+        const progress: WorkerProgress[] = [], timings: CallMeasurement[] = [];
+        const broker = new Broker(new PiWorker(f.ctx, cfg), cfg, undefined, undefined, event => progress.push(event));
+        assert.deepEqual(await broker.ask("test", "secret prompt", {}, answer, undefined, sample => timings.push(sample)), { answer: 4 });
+        assert.deepEqual(progress.map(p => p.phase), [undefined, "reasoning", "answer", undefined]);
+        assert.ok(progress.at(-1)!.done);
+        assert.equal(timings[0]!.outputTokens, 20);
+        assert.equal(timings[0]!.firstTokenMs, progress[1]!.elapsedMs);
+        assert.equal(timings[0]!.firstAnswerMs, progress[2]!.elapsedMs);
+        assert.ok(timings[0]!.validatedMs! >= timings[0]!.firstAnswerMs!);
+        assert.doesNotMatch(JSON.stringify({ timings, progress }), /Private scratch|secret prompt|fixture|"answer":4/);
+        assert.equal(f.seen.length, 1);
+    } finally { await f.cleanup(); }
+});
 
 test("real Pi transport enables reasoning, sends schemas, isolates scratch text, and reports usage", async () => {
     const f = await fixture({ thinkingFormat: "openrouter" });
@@ -173,6 +237,34 @@ test("a length stop keeps usage and final text in the audit but never yields a r
         await assert.rejects(broker.ask("section/generate", "Test", {}, answer), /budget exhausted/);
         assert.equal(records.length, 2);
         assert.equal(f.seen.length, 2);
+    } finally { await f.cleanup(); }
+});
+
+test("length-limited reasoning counts toward usage and throughput without becoming an answer", async () => {
+    const f = await fixture();
+    try {
+        f.set({ finish: "length", content: "" });
+        const cfg = ConfigSchema.parse({ localOnly: true });
+        const worker = new PiWorker(f.ctx, cfg);
+        const records: AuditRecord[] = [];
+        const broker = new Broker(worker, cfg, async r => { records.push(r); });
+        await assert.rejects(broker.ask("test", "Compute", {}, answer), /length/);
+        assert.equal(broker.usage.output, 20);
+        assert.equal(records[0]!.response!.stopReason, "length");
+        assert.equal(records[0]!.response!.usage!.output, 20);
+        const result = await benchmark(worker, cfg, benchmarkPlan({ workload: "short-shared" }));
+        assert.equal(result.complete, false);
+        assert.equal(result.summary.truncated, 4);
+        assert.equal(result.summary.failed, 4);
+        assert.equal(result.summary.invalid, 0);
+        assert.equal(result.summary.reportedFailedOutputTokens, 80);
+        assert.equal(result.summary.reportedOutputTokens, 80);
+        assert.equal(result.summary.validatedPerMinute, 0);
+        assert.equal(result.summary.firstAnswerMs.n, 0);
+        assert.equal(result.summary.firstTokenMs.n, 4);
+        assert.equal(result.firstValidMs, null);
+        assert.equal(f.seen.length, 5);
+        assert.doesNotMatch(JSON.stringify([records, result]), /Private scratch/);
     } finally { await f.cleanup(); }
 });
 

@@ -90,3 +90,68 @@ For homogeneous versus mixed-family review, copy and edit a complete settings fi
 Parent-agent tools are a separate optional acceptance exercise. In a fresh Pi session after selecting the model, ask it to use `math_research` with action `status`, and inspect that actual tool invocation. This single conversation may be billed and is governed by Pi's parent settings, not the six-call runner's budget. A successful worker suite does not prove tool compatibility. The slash-command workflow works without parent tool calls.
 
 Before calling a recipe validated end to end, also complete the beginner theorem through its route and plan gates and export, cancel a running request, and inspect the recovered state. Store the report, human judgments, software versions, hardware and failures together. Update the preset status only with that evidence.
+
+## Benchmark serving
+
+Use `npm run benchmark:serving` to compare one serving configuration at a time. Use the six-case evaluation above for private review of the actual mathematics. The performance runner discards model text and only writes a metrics report. Both commands default to a dry run.
+
+```sh
+npm run benchmark:serving -- --workload tasks
+npm run benchmark:serving -- --workload long-shared --concurrency 2 --repetitions 5 --warmup --deadline-seconds 600
+```
+
+The first plan reserves six calls. The second reserves 23, including three sequential warm-ups. Neither reads the Pi registry, credentials or settings file. For a live run, use a separate Pi profile with a configured provider and a complete settings file selecting that provider for the worker roles. See the [Pochi example](LOCAL-MODELS.md#benchmark-pochi-on-nebius). Check the destination in `/math doctor` before sending requests. Run against an idle, dedicated server. Shared traffic changes both queueing and cache hits.
+
+```sh
+npm run benchmark:serving -- --live --settings examples/pochi/math.json --out baseline.json \
+  --workload tasks --concurrency 1 --repetitions 1 --max-output 4096 --deadline-seconds 600 \
+  --min-speedup-pct 10 --max-regression-pct 10
+```
+
+A live run can cost money. Use a new report filename each time. The benchmark applies the chosen output cap to all roles like the sequential evaluation and checks the total reservation against the settings file. The deadline covers warm-up and measured requests. Ctrl-C and the deadline cancel queued and active work. A per-request timeout also stops the broker. The timer does not stop VM billing. Set a separate infrastructure spending limit and shutdown policy.
+
+### Compare like workloads
+
+| Workload | One repetition |
+| --- | --- |
+| `tasks` | All six public cases, including proof, review, repair and the exact witness |
+| `short-shared`, `long-shared` | Four independent proof reviews with matching prefixes and distinct suffixes |
+| `short-unique`, `long-unique` | The same four reviews with distinct early tags to break long prefix reuse |
+
+1. Record hardware, checkpoint, server version and flags privately. Fix sampling, parser, schema mode, context, output cap and repetitions. Select a primary metric and thresholds before running. The threshold flags record a decision rule for manual comparison. They do not change the workload or automatically promote a configuration.
+2. After a restart, run `tasks` at concurrency 1 with and without `--warmup` on separate starts. Compare time to the first validated task including all warm-up work. For cache comparisons use a fresh server cache per condition. Unique tags repeat across invocations. Compare short and long prompts separately and check actual input counts.
+3. For aggregate throughput, run the same workload at `--concurrency 1`, `2`, then `4` if memory permits. Hold the server's sequence limit fixed for this sweep, then test changes to that limit separately. Repetitions run sequentially. Inside a repetition the shared broker limits parallel work. The ordinary `evaluate` command stays serial.
+4. Repeat promising changes together. Keep failures and truncated answers in the comparison. Inspect provider-reported queue time, prefill, prefix hits, preemptions, decode time and peak memory alongside the client report using [vLLM metrics](https://docs.vllm.ai/en/stable/usage/metrics/) where available. Use differences between counter snapshots on an otherwise idle server.
+5. Recheck valid and flawed proofs, the missing hypothesis, repair and the exact witness with the private evaluation. Review the mathematics independently. Finally compare wall time for the same approved proof plan with independent sections. Set `inference.concurrency` in separate settings before starting each proof. Keep the same widths, reviewers, gates, retries and total budget. A critic still needs its draft and dependent sections still wait for prerequisites.
+
+### Compare prompt and cache settings
+
+For an offline comparison, install the repository dependencies with `npm ci` and the Python packages `jinja2` and `tokenizers` in a virtual environment. Set `MODEL` to a local directory containing the pinned Pochi `tokenizer.json` and `chat_template.jinja`. The script verifies both files against the [manifest](../examples/pochi/target-manifest.json). It uses only public prompts and needs no model weights or credentials.
+
+```sh
+python3 -B examples/pochi/profile_prompts.py "$MODEL"
+npm run benchmark:serving -- --workload tasks --compact-schema
+```
+
+The first command counts tokens with the chat template. The second previews the client plan. Each pair below shows the full prompt followed by the compact prompt for one repetition.
+
+| Workload | Input tokens | Estimated uncached at 256 tokens per block | Estimated uncached at 32 tokens per block |
+| --- | ---: | ---: | ---: |
+| Six public tasks | 2,447 → 1,744 | 1,935 → 1,232 | 1,679 → 1,232 |
+| Four short shared prompts | 2,256 → 1,728 | 720 → 960 | 624 → 480 |
+| Four long shared prompts | 10,192 → 9,664 | 3,280 → 2,752 | 2,608 → 2,464 |
+
+The estimates assume an empty cache, serial requests, reuse of all matching whole blocks and no eviction. A shorter prefix can lose a reusable block, as in the short shared workload at 256. The counts do not measure cache hits, latency or decode speed.
+
+On a dedicated server, repeat the live command above with a fresh report name and `--compact-schema`. The flag requires native schema mode on every role in the run, including warm-ups. Repeat both prompt modes with the launcher set to `--block-size 32` instead of its default 256. Start each condition with an empty prefix cache. Compare both shared and unique workloads, measured cache use, time to first token and validated responses per minute. For private quality review set `inference.generation.default.structuredOutput` to `json-schema-compact` in a copy of the Pochi settings and check for role overrides.
+
+### Reading the report
+
+- `plan.compactSchema` records the command-line override. `structuredOutputByRole` lists the resolved modes for the public roles in this run, including settings-file overrides. A compact mode may still use the full prompt for unsupported schemas.
+- `warmup` holds one short generation per schema. `firstValidMs` starts before warm-up and ends at the first validated measured response. `batches` keeps samples in submission order. At concurrency 1, inspect the first sample separately from subsequent samples. `summary` covers all measured requests including the first, excluding warm-up.
+- `queueMs` measures waiting for a Pi slot. Other sample times start at worker dispatch. `firstTokenMs` counts the first nonempty reasoning or answer delta. `firstAnswerMs` counts the first answer text. `completedMs` includes transport and Pi assembly. `validatedMs` includes JSON parsing and schema checks. Streaming observations use the guarded OpenAI-compatible HTTP event stream. Missing signals are null. The Pi status line reports milestones without showing intermediate text.
+- `inputTokens` includes cached tokens and `outputTokens` includes reasoning tokens. The `cachedInputTokens` and `reasoningTokens` fields show the corresponding subsets. Pi can supply zeros when usage is missing, so only positive counts are recorded. A null breakdown cannot confirm a cache miss or the absence of reasoning. `reportedInputTokens` and `reportedOutputTokens` sum available counts only.
+- Per-request decode rate estimates (generated tokens − 1) divided by seconds from first delta to completion. Batched deltas and transport overhead affect the estimate. Aggregate rate divides all reported output tokens by measured wall time, including incomplete generations. Missing output usage makes that rate null. Distributions show observed counts and median, plus nearest-rank p95 for at least 20 samples.
+- `truncated` counts responses that hit the length limit. `reportedFailedOutputTokens` counts reported output spent on failed or invalid calls, already included in `reportedOutputTokens`. `timing.workerFailure` distinguishes truncation, empty text, tool use, aborts and provider errors when Pi returns a finish reason. Private audit records retain the provider finish reason, final-text blocks and reported usage, including on truncation. The benchmark discards all text. A fast run where every request hits its cap has zero validated responses per minute.
+- `complete` requires every planned call to return schema-valid output. `materialObjection` records whether a review raised a non-minor issue. Check `exactWitness` separately. A nonzero exit can indicate an incomplete run or a false witness. Check calls against the plan for batches never started. No automatic retries occur.
+- Review the JSON before sharing. Its fields exclude provider configuration, endpoints, timestamps, identifiers from the deployment, raw errors, prompts, answers and reasoning. Keep private evaluation files, process output and infrastructure logs separate.

@@ -1,0 +1,22 @@
+{
+  "chat_template.jinja": { "bytes": 702, "sha256": "b1e4cc48da25e53028dbfdcdf1f6376bf1324f0319bab50cadc5871fccc10fec" },
+  "config.json": { "bytes": 3009, "sha256": "e970ff14ce89b18421f301d1e42a35e095e6b72d68e8c82ae623be6e8de3c649" },
+  "generation_config.json": { "bytes": 218, "sha256": "aac64e43ddbf184c9c75213175c9a994ac8c47dadb51318f08a15d5f2401431e" },
+  "model-00001-of-00014.safetensors": { "bytes": 4881190088, "sha256": "ce5066ec4a19febbb0046192e7fdda1f8fa8261e55119159059312646622296a" },
+  "model-00002-of-00014.safetensors": { "bytes": 4876049608, "sha256": "60aade4a7a1d804278ab57565651d40f05e466594815f0c4d9c3af2bc81b61b3" },
+  "model-00003-of-00014.safetensors": { "bytes": 4876049608, "sha256": "99f63c3ad1f93fa23bf49085a619b6d31b1c920ba1a9ed27b210d12a7d248a00" },
+  "model-00004-of-00014.safetensors": { "bytes": 4876049592, "sha256": "6e3334d1ca376925cfaf4c64d5aaa8e5ada25987de8ed238f03d94adfc736bb0" },
+  "model-00005-of-00014.safetensors": { "bytes": 4876049608, "sha256": "1b262444e9ca84323e52c18de75a1128954c288301dd906a69b849e74dfa6bd7" },
+  "model-00006-of-00014.safetensors": { "bytes": 4876049592, "sha256": "912c696270999352d5eaf61a15060855138cc0dc3fc7ba0198dcddd00cca5a56" },
+  "model-00007-of-00014.safetensors": { "bytes": 4876049608, "sha256": "31ef5ff26cf60ccf87ef424cf24e1b9b7d42062786c5af53b030e746c7435d47" },
+  "model-00008-of-00014.safetensors": { "bytes": 4876049592, "sha256": "f3355faf9d67cef264a5911a451ca0d11da06546ce4e234c33458f215bd6af78" },
+  "model-00009-of-00014.safetensors": { "bytes": 4876049608, "sha256": "4a118d4abc6402663652bcc43112c9d3a4bde3cdd8c3745925f367c83448cc34" },
+  "model-00010-of-00014.safetensors": { "bytes": 4876049560, "sha256": "d09b3d762de5c679f24551d2452e0061a57868aa4516aee60475c06dbe6e0008" },
+  "model-00011-of-00014.safetensors": { "bytes": 4876049592, "sha256": "c3e89ea856ea7d7eccf3b0d6fdbc801f299785be3082d67f951097e7c3a83ee0" },
+  "model-00012-of-00014.safetensors": { "bytes": 4876049608, "sha256": "e7128db35a996c1386def8de9d129e03acf601bacc6c0ce4f78da8c7e971b84b" },
+  "model-00013-of-00014.safetensors": { "bytes": 4876049608, "sha256": "f043d71ed25d3399fadda3bcd2688b48079f6a7a7d2acf3ba8e4a7bb1bf4af38" },
+  "model-00014-of-00014.safetensors": { "bytes": 1667314544, "sha256": "33e99f7473ceda4a98b49e2ef5d17ec131538e98383dbd41281b6ddb33d213d3" },
+  "model.safetensors.index.json": { "bytes": 63823, "sha256": "fb4e1c0e34ea249676dd509195eb41152abbe93b22c8f07c882d2047833ec301" },
+  "tokenizer.json": { "bytes": 10071664, "sha256": "8421075aceec0741baf15179b6c337f443f9029e53ea88d8c1e909dd0d69b70b" },
+  "tokenizer_config.json": { "bytes": 387, "sha256": "79afab343d00c5cac8b960b9471b4ed2e5e24800f9d4a2c51bd934c163f29ffd" }
+}

@@ -1,0 +1,23 @@
+{
+  "inference": {
+    "models": { "default": { "provider": "pochi-benchmark", "id": "pochi-benchmark" } },
+    "generation": {
+      "default": {
+        "reasoning": "default",
+        "temperature": 1,
+        "topP": 0.95,
+        "contextWindow": 32768,
+        "structuredOutput": "json-schema-compact"
+      }
+    },
+    "localOnly": true,
+    "widths": [1],
+    "sampleSize": 1,
+    "reviewers": 1,
+    "concurrency": 4,
+    "maxCalls": 32,
+    "maxOutputTokens": 4096,
+    "maxReservedOutputTokens": 131072,
+    "timeoutMs": 600000
+  }
+}

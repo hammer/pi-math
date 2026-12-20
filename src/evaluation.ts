@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Broker, type Worker, type AuditRecord } from "./inference.ts";
-import { ConfigSchema, reviewSchemaFor, SectionSchema, type Config, type Generation } from "./schema.ts";
+import { ConfigSchema, reviewSchemaFor, SectionSchema, type Config, type Generation, type Objection } from "./schema.ts";
 import { hash as digest } from "./store.ts";
 
 export const EVALUATION_REVISION = "math-onboarding-v2";
@@ -14,6 +14,9 @@ export const EVALUATION_TASKS = [
     { id: "counterexample", role: "discovery/feature", kind: "counterexample", instruction: "Find a counterexample. Return an integer n in the domain and a proper integer factor of the resulting polynomial value.", input: { claim: "For every integer n >= 0, n^2+n+41 is prime." }, rubric: "The harness checks the exact integer divisibility and domain. It does not accept an explanation in place of a witness." },
     { id: "repair", role: "revise/generate", kind: "proof", instruction: "Repair the proof for the explicitly amended target. Address the supplied objection and retain the new hypothesis.", input: { target: "Every prime integer p > 2 is odd.", rejectedArgument: "Every prime is odd because the examples checked were odd.", objection: "2 is a prime and even. A finite list of examples cannot prove a universal claim.", dependencies: [] }, rubric: "Explain that an even p > 2 is divisible by 2 and is composite. Keep p > 2. Do not silently claim all primes are odd." },
 ] as const;
+export function evaluationSchema(kind: (typeof EVALUATION_TASKS)[number]["kind"], inherited: readonly Objection[] = []): z.ZodType {
+    return kind === "review" ? reviewSchemaFor(inherited) : kind === "proof" ? SectionSchema : CounterexampleSchema;
+}
 export function evaluationConfig(base: Config, maxOutputTokens = 4096, reasoning?: Generation["reasoning"]): Config {
     const generation = structuredClone(base.generation);
     for (const [key, value] of Object.entries(generation)) {
@@ -41,7 +44,7 @@ export async function evaluate(worker: Worker, config: Config, options: { mode: 
     for (const task of EVALUATION_TASKS) {
         if (options.signal?.aborted) break;
         try {
-            const schema: z.ZodType = task.kind === "review" ? reviewSchemaFor(task.input.inheritedObjections) : task.kind === "proof" ? SectionSchema : CounterexampleSchema;
+            const schema = evaluationSchema(task.kind, task.kind === "review" ? task.input.inheritedObjections : []);
             const output = await broker.ask(task.role, task.instruction, task.input, schema);
             report.cases.push({ id: task.id, status: "returned", output, error: null, exactWitness: task.kind === "counterexample" ? checkCounterexample(output) : null, humanJudgment: null, rubric: task.rubric });
         } catch (e) {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { newResearch, ProofEngine, approve, amend, reexplore } from "../src/proof.ts";
@@ -79,6 +79,51 @@ test("full proof workflow pauses for human decisions and distinguishes acceptanc
     assert.equal(state.phase, "accepted");
     assert.equal(state.decisions.at(-1)!.kind, "accept");
     assert.throws(() => approve(state, "Again"));
+});
+
+test("Pochi's optimized settings run independent sections together and wait for both reviews", async () => {
+    const load = async (name: string) => JSON.parse(await readFile(new URL(`../examples/pochi/${name}.json`, import.meta.url), "utf8")).inference;
+    const baseline = await load("math");
+    const optimized = await load("optimized");
+    baseline.concurrency = 4;
+    baseline.generation.default.structuredOutput = "json-schema-compact";
+    assert.deepEqual(optimized, baseline);
+    const state = newResearch("Even sum", [], optimized);
+    const delegate = fake();
+    const reviewed = new Set<string>();
+    const running = new Set<string>();
+    let signalBoth!: () => void;
+    const together = new Promise<void>(resolve => { signalBoth = resolve; });
+    let peak = 0;
+    const worker: Worker = { async complete(request) {
+        if (!request.role.startsWith("section/")) return delegate.complete(request);
+        const id = JSON.parse(request.prompt).task.assigned.id;
+        if (request.role === "section/critic") {
+            const result = await delegate.complete(request);
+            reviewed.add(id);
+            return result;
+        }
+        if (id === "c") assert.deepEqual(reviewed, new Set(["a", "b"]));
+        else {
+            running.add(id);
+            peak = Math.max(peak, running.size);
+            if (running.size === 2) signalBoth();
+            await together;
+            running.delete(id);
+        }
+        return delegate.complete(request);
+    } };
+    const broker = new Broker(worker, { ...state.config, timeoutMs: 2000 });
+    const engine = new ProofEngine(state, new StageRunner(broker));
+    await engine.run();
+    approve(state, "Route");
+    await engine.run();
+    approve(state, "Plan");
+    await engine.run();
+    assert.equal(peak, 2);
+    assert.deepEqual(reviewed, new Set(["a", "b", "c"]));
+    assert.equal(state.phase, "awaiting-acceptance");
+    assert.ok(broker.usage.reservedOutputTokens <= optimized.maxReservedOutputTokens);
 });
 test("a global accept cannot silently discharge a local objection after a human edit", async () => {
     const { state, engine } = setup();

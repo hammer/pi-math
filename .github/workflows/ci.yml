@@ -19,6 +19,9 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - name: Check optional Pochi staging and serving profiles offline
+        if: matrix.node == '24'
+        run: python3 -B test/pochi_test.py
       - run: npm run demo
       - run: npm run verify:certificate -- test-output/demo/certificate.json
       - run: npm run verify:certificate -- docs/evidence/certificate.json

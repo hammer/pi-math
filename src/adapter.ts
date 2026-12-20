@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isDeepStrictEqual } from "node:util";
 import type { Api, Model, ModelsApiStreamOptions } from "@earendil-works/pi-ai";
-import { WorkerResponseError, type Worker, type WorkerRequest, type WorkerResponse } from "./inference.ts";
+import { WorkerResponseError, type DeltaKind, type Worker, type WorkerRequest, type WorkerResponse } from "./inference.ts";
 import { generationFor, type Config, type Generation } from "./schema.ts";
 
 export type WorkerContext = Pick<ExtensionContext, "model" | "modelRegistry" | "scopedModels">;
@@ -91,7 +92,7 @@ export function workerSettings(ctx: WorkerContext, config: Config, role: string)
         if (model.api !== "openai-completions" || !(compat?.thinkingTokenBudgetField || compat?.supportsThinkingTokenBudget))
             throw new Error("No verified thinking-budget field is declared for this model/server. Use an effort level instead.");
     }
-    if (generation.structuredOutput === "json-schema" && model.api !== "openai-completions")
+    if (generation.structuredOutput && generation.structuredOutput !== "prompt" && model.api !== "openai-completions")
         throw new Error("Native JSON Schema mode currently requires openai-completions. Use prompt mode for other Pi APIs.");
     const openAI = OPENAI_APIS.includes(model.api);
     if (!openAI && generation.reasoning !== undefined && !["auto", "default"].includes(String(generation.reasoning)))
@@ -104,6 +105,49 @@ export function workerSettings(ctx: WorkerContext, config: Config, role: string)
 function object(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a provider request object");
     return value as Record<string, unknown>;
+}
+
+// ExtensionContext exposes registry.complete, not the runtime stream. Observe the
+// first deltas in the guarded transport, leaving Pi in charge of parsing and auth.
+export function observeDeltas(response: Response, notify: (kind: DeltaKind) => void): Response {
+    if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) return response;
+    const decoder = new TextDecoder();
+    let pending = "", reasoning = false, done = false;
+    const nonempty = (value: unknown) => typeof value === "string" && value.length > 0;
+    const observe = (event: string) => {
+        const data = event.split(/\r\n|\r|\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n");
+        if (!data.trim() || data.trim() === "[DONE]") return;
+        let chunk;
+        try { chunk = JSON.parse(data); } catch { return; }
+        const delta = chunk?.choices?.[0]?.delta;
+        const thinking = [delta?.reasoning, delta?.reasoning_content, delta?.reasoning_text].some(nonempty)
+            || (chunk?.type === "response.reasoning_summary_text.delta" && nonempty(chunk.delta));
+        if (!reasoning && thinking) {
+            reasoning = true;
+            notify("reasoning");
+        }
+        if (nonempty(delta?.content) || (chunk?.type === "response.output_text.delta" && nonempty(chunk.delta))) {
+            done = true;
+            notify("answer");
+        }
+    };
+    const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(bytes, controller) {
+            controller.enqueue(bytes);
+            if (done) return;
+            pending += decoder.decode(bytes, { stream: true });
+            const events = pending.split(/\r\n\r\n|\n\n|\r\r/);
+            pending = events.pop()!;
+            for (const event of events) {
+                observe(event);
+                if (done) break;
+            }
+            // Never accumulate an unbounded unterminated event for telemetry.
+            if (pending.length > 65536) done = true;
+            if (done) pending = "";
+        },
+    }));
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 /** Uses Pi's authenticated registry; never creates another credential store. */
@@ -135,7 +179,9 @@ export class PiWorker implements Worker {
             if (p.n !== undefined && p.n !== 1) throw new Error("Multiple completions would bypass call reservations");
             return p;
         };
+        let constraintError: Error | undefined;
         if (openAI) {
+            let nativeFormat: unknown;
             options.onPayload = (payload) => {
                 const p = guard(payload);
                 if (reasoning === "default") {
@@ -157,10 +203,11 @@ export class PiWorker implements Worker {
                     if (g.thinkingBudget + (g.finalAnswerReserve ?? 1024) > request.maxOutputTokens) throw new Error("Thinking budget exceeds this call's reservation");
                     p[field] = g.thinkingBudget;
                 }
-                if (g.structuredOutput === "json-schema") {
+                if (g.structuredOutput && g.structuredOutput !== "prompt") {
                     if (!request.jsonSchema) throw new Error("Worker schema was not supplied");
                     const { $schema: _dialect, ...schema } = request.jsonSchema;
-                    p.response_format = { type: "json_schema", json_schema: { name: "math_response", strict: true, schema } };
+                    nativeFormat = { type: "json_schema", json_schema: { name: "math_response", strict: true, schema } };
+                    p.response_format = g.structuredOutput === "json-schema-compact" ? structuredClone(nativeFormat) : nativeFormat;
                 }
                 return p;
             };
@@ -171,21 +218,31 @@ export class PiWorker implements Worker {
                     throw new Error("Local-only transport refused a different endpoint");
                 const body = init?.body ?? (input instanceof Request ? await input.clone().text() : undefined);
                 if (typeof body !== "string") throw new Error("Cannot verify the serialized worker request");
-                guard(JSON.parse(body));
-                return this.fetchImpl(input, { ...init, redirect: "error" });
+                const payload = guard(JSON.parse(body));
+                if (g.structuredOutput === "json-schema-compact" && (!nativeFormat || !isDeepStrictEqual(payload.response_format, nativeFormat))) {
+                    // The OpenAI client wraps errors from fetch as generic connection failures.
+                    constraintError = new Error("The serialized request must retain the full native schema for compact prompts");
+                    throw constraintError;
+                }
+                const response = await this.fetchImpl(input, { ...init, redirect: "error" });
+                return request.onDelta ? observeDeltas(response, request.onDelta) : response;
             };
         }
         const response = await this.ctx.modelRegistry.complete(model, {
             systemPrompt: request.system,
             messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }], tools: [],
         }, options);
+        if (constraintError) throw constraintError;
+        const usage = { input: response.usage.input + response.usage.cacheRead + response.usage.cacheWrite, output: response.usage.output,
+            ...(response.usage.cacheRead > 0 ? { cachedInput: response.usage.cacheRead } : {}),
+            ...(response.usage.reasoning ? { reasoning: response.usage.reasoning } : {}), cost: response.usage.cost.total };
         const origin = model.baseUrl ? (() => { try { return new URL(model.baseUrl).origin; } catch { return null; } })() : null;
         // Only final-answer blocks belong in Pi Math's audit, including on truncation.
         const text = response.content.filter(c => c.type === "text").map(c => c.text).join("\n");
         const result: WorkerResponse = {
             text, stopReason: response.stopReason, model: `${response.provider}/${response.model}`,
             settings: { requestedModel: `${model.provider}/${model.id}`, endpointOrigin: origin, reasoning, generation: g, maxOutputTokens: request.maxOutputTokens, inputEstimate, inputEstimation: "utf8-bytes-plus-256", contextWindow: Number.isFinite(contextWindow) ? contextWindow : null, localOnly: this.config.localOnly, sampling, structuredOutput: g.structuredOutput ?? "prompt" },
-            usage: { input: response.usage.input + response.usage.cacheRead + response.usage.cacheWrite, output: response.usage.output, cost: response.usage.cost.total },
+            usage,
         };
         if (response.stopReason !== "stop") {
             const rawDetail = typeof (response as { errorMessage?: unknown }).errorMessage === "string" ? redactErrorDetail((response as { errorMessage: string }).errorMessage) : "";
