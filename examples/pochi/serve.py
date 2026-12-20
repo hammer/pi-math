@@ -26,7 +26,9 @@ def options(argv=None):
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--key-file", type=Path)
-    parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument("--gpu", type=int, default=0, help="First GPU index in a contiguous allocation")
+    parser.add_argument("--tensor-parallel-size", type=int, choices=(1, 2, 4, 8), default=1)
+    parser.add_argument("--data-parallel-size", type=int, choices=(1, 2, 4, 8), default=1)
     parser.add_argument("--port", type=int, default=8100)
     parser.add_argument("--served-model-name", default="pochi-benchmark")
     parser.add_argument("--context", type=int, default=32768)
@@ -69,6 +71,8 @@ def options(argv=None):
         parser.error("RAM staging requires --source, --region and --ram")
     if not 1024 <= args.port <= 65535 or args.gpu < 0 or args.reserve_gib < 1 or args.file_timeout < 1:
         parser.error("Invalid port, GPU index, reserve or timeout")
+    if args.tensor_parallel_size * args.data_parallel_size > 8:
+        parser.error("Choose a single-node allocation of at most eight GPUs")
     if not 1024 <= args.context <= 262144:
         parser.error("Choose a context between 1024 and 262144")
     return args
@@ -82,6 +86,11 @@ def engine_flags(args):
              "--gpu-memory-utilization", "0.88", "--max-num-batched-tokens", "8192",
              "--reasoning-parser", "deepseek_r1", "--chat-template-content-format", "string",
              "--generation-config", "vllm", "--enable-prefix-caching" if args.prefix_cache else "--no-enable-prefix-caching"]
+    if args.tensor_parallel_size > 1:
+        flags += ["--tensor-parallel-size", str(args.tensor_parallel_size)]
+    if args.data_parallel_size > 1:
+        flags += ["--data-parallel-size", str(args.data_parallel_size), "--data-parallel-address", "127.0.0.1",
+                  "--api-server-count", "1"]
     if args.mode == "eager":
         flags += ["--enforce-eager"]
     if args.mode == "decode":
@@ -166,16 +175,27 @@ def check_ready(args):
     log("authenticated_ready")
 
 
+def gpu_indices(args):
+    count = args.tensor_parallel_size * args.data_parallel_size
+    return ",".join(str(i) for i in range(args.gpu, args.gpu + count))
+
+
 def run_server(args, flags, weights, image, cache):
     for path in (weights, args.key_file, args.draft):
         if path:
             check_mount_access(path)
     check_mount_access(cache, writable=True)
     name = "pi-math-benchmark-" + uuid.uuid4().hex
+    devices = gpu_indices(args)
+    multiple = "," in devices
+    # Docker parses --gpus as CSV, so the device list needs literal double quotes.
+    allocation = f'"device={devices}"' if multiple else f"device={devices}"
     cmd = ["docker", "run", "--rm", "--pull=never", "--name", name, "--network", "host",
            "--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp",
-           "--gpus", f"device={args.gpu}", "--shm-size=4g", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--gpus", allocation, "--shm-size=16g" if multiple else "--shm-size=4g", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--env", "VLLM_CACHE_ROOT=/compile-cache"]
+    if multiple:
+        cmd += ["--env", "VLLM_HOST_IP=127.0.0.1", "--env", "NCCL_SOCKET_IFNAME=lo", "--env", "GLOO_SOCKET_IFNAME=lo"]
     cmd += mount(weights, "/model") + mount(args.key_file, "/run/serving-key") + mount(cache, "/compile-cache", True)
     if args.draft:
         cmd += mount(args.draft, "/draft")
@@ -209,7 +229,8 @@ def main(args):
     flags = engine_flags(args)
     if not args.live:
         flags[flags.index("--served-model-name") + 1] = "pochi-benchmark"
-        preview = {"dryRun": True, "stageToRam": bool(args.source), "engineFlags": flags}
+        preview = {"dryRun": True, "stageToRam": bool(args.source), "engineFlags": flags,
+                   "devices": gpu_indices(args), "totalSequences": args.data_parallel_size * args.sequences}
         if args.source:
             reader = "vm-identity" if args.vm_identity else "token-stdin" if args.access_token_stdin else "aws-cli"
             preview.update(reader=reader, filesAtOnce=args.jobs,
@@ -223,8 +244,10 @@ def main(args):
     if not args.key_file.is_file() or not args.key_file.read_bytes().strip():
         raise ValueError("Supply a nonempty API key file")
     image = subprocess.check_output(["docker", "image", "inspect", "--format={{.Id}}", args.image], text=True).strip()
-    gpu = subprocess.check_output(["nvidia-smi", "-i", str(args.gpu), "--query-gpu=name,driver_version",
+    gpu = subprocess.check_output(["nvidia-smi", "-i", gpu_indices(args), "--query-gpu=name,driver_version",
                                    "--format=csv,noheader"], text=True).strip()
+    if len(gpu.splitlines()) != args.tensor_parallel_size * args.data_parallel_size or len(set(gpu.splitlines())) != 1:
+        raise RuntimeError("Expected the full allocation of matching GPUs and drivers")
     target = validate(json.loads(args.manifest.read_text()))
     draft = None
     if args.draft:

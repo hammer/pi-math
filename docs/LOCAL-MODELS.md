@@ -181,6 +181,20 @@ npm run benchmark:serving -- --workload tasks --concurrency 1
 python3 -B test/pochi_test.py
 ```
 
+### Single-node multi-GPU runs
+
+Preview the eight-GPU layout used for the [proof plan experiment](PROOF-PLANS.md).
+
+```sh
+python3 -B examples/pochi/serve.py --optimized --context 262144 \
+  --tensor-parallel-size 2 --data-parallel-size 4 \
+  --draft /path/to/draft --draft-manifest examples/pochi/draft-manifest.json
+```
+
+The same flags work with the live launcher below. Each replica splits one model over two GPUs. A [single vLLM endpoint](https://docs.vllm.ai/en/v0.25.1/serving/data_parallel_deployment/) distributes requests over four replicas. The four sequence slots per replica allow 16 active requests in total, subject to available cache memory. The launcher selects consecutive GPU indices starting at `--gpu` (default 0) and checks for matching models and drivers. Keep communication within this host. The launcher binds the API to loopback and uses loopback for local coordination.
+
+Choose concurrency separately in the client. A single five-section plan starts with two independent claims and its later stages wait for prerequisites. To exercise all replicas, run independent experiments concurrently with separate output paths. Record contention and per-replica load before comparing latency.
+
 ### Prepare a baseline
 
 Use a private Linux host with an idle supported NVIDIA GPU, enough VRAM for BF16 weights, KV cache and workspace, Docker with BuildKit, NVIDIA Container Toolkit and `nvidia-smi`. Start with Hopper and confirm sink-aware FlashAttention is active. The [Pochi authors](https://github.com/fieldsmodelorg/pochi-imo26) provide a [pinned Olmo3Sink plugin](https://github.com/fieldsmodelorg/pochi-imo26/tree/463682bbf4137dac6366246ee7aefa1b0d0a4a68/vllm_patches). The image installs it once with vLLM 0.25.1 and selects the V1 runner. Reject a launch with missing sink support or a mismatched parser. Verify that thinking is separated from the JSON answer on the public tasks.

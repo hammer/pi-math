@@ -302,6 +302,35 @@ class Profiles(unittest.TestCase):
             self.assertIn("VLLM_CACHE_ROOT=/compile-cache", cmd)
             self.assertEqual([c.args[0] for c in log.call_args_list], ["container_start", "weights_loaded", "server_started"])
 
+    def test_four_two_gpu_replicas_share_one_local_endpoint(self):
+        args = serve.options(["--optimized", "--tensor-parallel-size", "2", "--data-parallel-size", "4"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            serve.main(args)
+        preview = json.loads(out.getvalue())
+        self.assertEqual(preview["totalSequences"], 16)
+        self.assertEqual(preview["devices"], "0,1,2,3,4,5,6,7")
+        flags = preview["engineFlags"]
+        for flag, value in (("--tensor-parallel-size", "2"), ("--data-parallel-size", "4"),
+                            ("--data-parallel-address", "127.0.0.1"), ("--api-server-count", "1")):
+            self.assertEqual(flags[flags.index(flag) + 1], value)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            serve.options(["--tensor-parallel-size", "8", "--data-parallel-size", "2"])
+
+    def test_parallel_docker_pins_only_requested_devices(self):
+        with tempfile.TemporaryDirectory() as root, patch("subprocess.Popen") as popen, patch("serve.log"):
+            weights = Path(root)
+            key = weights / "key"
+            key.write_text("fake-secret")
+            args = serve.options(["--gpu", "2", "--key-file", str(key), "--tensor-parallel-size", "2"])
+            child = popen.return_value.__enter__.return_value
+            child.stdout = iter([])
+            child.wait.return_value = 0
+            serve.run_server(args, serve.engine_flags(args), weights, "image", weights)
+            cmd = popen.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--gpus") + 1], '"device=2,3"')
+            self.assertIn("NCCL_SOCKET_IFNAME=lo", cmd)
+            self.assertIn("VLLM_HOST_IP=127.0.0.1", cmd)
+
     def test_mount_owned_by_another_user_fails_before_launch(self):
         with tempfile.TemporaryDirectory() as root:
             weights = Path(root)
