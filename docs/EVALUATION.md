@@ -142,7 +142,20 @@ Each call counts against the limits, including failures. By default there are no
 
 The final summary includes the first locally valid draft time, reported tokens, elapsed time, failed calls, length stops and repetition alerts. Throughput includes failed requests and returns null if any request lacks output usage. `originalDraftsUsed` counts distinct first-round drafts in the parent lists of reviewed revisions. This measures exposure. It cannot tell whether a good argument survived rewriting.
 
-The [matched plan comparison](PROOF-PLANS.md#protocol-for-the-first-pochi-trial) omitted `--retry-tokens`. The long profile enables `inference.observeRepetition`. For compatible OpenAI event streams, this runs the [Pochi compression test](https://github.com/fieldsmodelorg/pochi-imo26/blob/f7b26d683a9c139a5991d2bae48f3392920af9f2/evaluation/harness/loop_detect.py#L34-L121) on a rolling 12,000-character reasoning window. Every 1,000 characters it checks the compressed byte fraction. A fraction below 5% once or below 18% for 20 consecutive checks triggers one warning. Legitimate repetition can also trigger it. Only the flag appears in Pi Math's worker settings. The observer leaves the output and stopping policy unchanged. An absent alert can mean no reasoning stream was available. Omit the setting to disable the diagnostic.
+The [matched plan comparison](PROOF-PLANS.md#protocol-for-the-first-pochi-trial) omitted `--retry-tokens`.
+
+### Detect repeated reasoning and answers
+
+Set `inference.observeRepetition` to `true` to watch for loops. Both long profiles ([Pochi](../examples/pochi/long-search.json) and [Mochi](../examples/mochi/long-search.json)) enable it. Omit the setting to disable it.
+
+On compatible OpenAI streams, Pi Math applies the [Pochi compression test](https://github.com/fieldsmodelorg/pochi-imo26/blob/f7b26d683a9c139a5991d2bae48f3392920af9f2/evaluation/harness/loop_detect.py#L34-L121) separately to reasoning and final text. It checks the first 12,000 Unicode code points and slides each window by 1,000. A zlib-compressed UTF-8 byte fraction below 5% once or below 18% for 20 consecutive checks triggers one warning per channel per call. The final window includes the streamed JSON syntax. A missing stream, a short answer or a less regular loop can escape detection. Repeated equations and legitimate tables can trigger it.
+
+| Channel | Progress event | Flag in `response.settings` | Calls in search and plan summaries |
+| --- | --- | --- | --- |
+| Reasoning | `repetition` | `repetitionDetected` | `reasoningRepetitionAlerts` |
+| Answer | `answer-repetition` | `answerRepetitionDetected` | `answerRepetitionAlerts` |
+
+`repetitionAlerts` counts calls with either flag once. Older reports only observed reasoning. The diagnostic records flags without saving excerpts or reasoning. Normal private audit records still contain the final text. Warnings preserve the stream, timing, token charges, validation and stopping rules. Inspect the answer before treating a warning as a failed proof. See the [Mochi replay and proposed comparison](MOCHI.md#reduce-wasted-output).
 
 ### Grade the drafts without seeing ranks
 

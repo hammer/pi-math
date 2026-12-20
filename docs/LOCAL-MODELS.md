@@ -15,6 +15,7 @@ Start with the [beginner guide](ONBOARDING.md) for Ollama. The built-in recipes 
 | DeepSeek V4 Flash 0731, ds4 Q2 | About 81 GiB | DwarfStar / `local-ds4` | Start with upstream's 96/128 GB hardware guidance; very different from a laptop-sized model |
 | Qwen3.8 27B NVFP4 | See exact checkpoint | vLLM / `local-vllm` | Blackwell-specific advanced route; not interchangeable with GGUF |
 | [FM-Pochi-32B-IMO26](#fm-pochi-on-vllm), BF16 step 225 | 60.60 GiB in the [target manifest](../examples/pochi/target-manifest.json) | vLLM / custom example | [Single-H200 search](POCHI-GEOMETRY.md) and [eight-H200 plan trial](POCHI-PLAN-TRIAL.md) |
+| [Marin Mochi 535B-A23B](MOCHI.md), BF16 SFT step 400407 | 997.43 GiB in the [checkpoint manifest](../examples/mochi/weights-manifest.json) | vLLM 0.30.0 with Marin Python changes | [Eight-B300 serving profile and measurements](MOCHI.md#what-the-trial-measured) |
 
 File sizes come from the [Unsloth file listing](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main), [Bonsai ternary card](https://huggingface.co/prism-ml/Ternary-Bonsai-27B-gguf), [binary card](https://huggingface.co/prism-ml/Bonsai-27B-gguf), and [ds4 model guide](https://github.com/antirez/ds4/blob/8db1d1d155cb0400a86a86b9c62d0defb3a6148b/docs/MODELS.md). GB and GiB are different units; the table retains the source's convention. These are not measured peak RAM numbers.
 

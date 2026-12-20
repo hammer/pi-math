@@ -19,6 +19,7 @@
 
 - [Choose a model](ONBOARDING.md#choose-a-model) and [configure worker roles and generation](MODELS.md).
 - [Run local engines](LOCAL-MODELS.md), [connect an FM-Pochi endpoint](LOCAL-MODELS.md#fm-pochi-on-vllm) or [benchmark Pochi on Nebius](LOCAL-MODELS.md#benchmark-pochi-on-nebius).
+- [Serve Marin Mochi on eight B300s](MOCHI.md), measure first-token latency and throughput, and [review answer repetition](EVALUATION.md#detect-repeated-reasoning-and-answers).
 - [Estimate calls and output budgets](USAGE.md#configuration-and-budgets), [evaluate a worker](EVALUATION.md#preview-without-sending-requests) or [measure serving performance](EVALUATION.md#benchmark-serving).
 
 ## What happened in the Pochi trials

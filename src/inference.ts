@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatZodError, generationFor, parseJson, type Config } from "./schema.ts";
 import { responseInstruction } from "./response-instruction.ts";
-export type DeltaKind = "reasoning" | "answer" | "repetition";
+export type DeltaKind = "reasoning" | "answer" | "repetition" | "answer-repetition";
 export type WorkerFailureReason = "length" | "toolUse" | "empty" | "aborted" | "error";
 export interface CallMeasurement {
     queueMs: number;
@@ -201,9 +201,10 @@ export class Broker {
             const elapsed = () => performance.now() - dispatched;
             const request: WorkerRequest = { id, role, system, prompt, maxOutputTokens, signal, jsonSchema };
             if (measure || this.onProgress) request.onDelta = kind => {
-                if (finished || signal.aborted || firstAnswerMs !== null || (kind === "reasoning" && firstTokenMs !== null)) return;
+                if (finished || signal.aborted) return;
+                if ((kind === "reasoning" && firstTokenMs !== null) || (kind === "answer" && firstAnswerMs !== null)) return;
                 const elapsedMs = elapsed();
-                firstTokenMs ??= elapsedMs;
+                if (kind === "reasoning" || kind === "answer") firstTokenMs ??= elapsedMs;
                 if (kind === "answer") firstAnswerMs = elapsedMs;
                 this.onProgress?.({ ...progress, phase: kind, elapsedMs });
             };

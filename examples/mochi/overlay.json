@@ -1,0 +1,60 @@
+{
+  "wheels": [
+    {
+      "source": "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261129-c043b4a668db/vllm-0.0.0.dev20261129%2Bmarin.c043b4a668db.cu132-cp38-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "894ed663e033aea91d02d251deb780f042ae1e25043e62f18824d6d6c6a11522",
+      "role": "overlay source"
+    },
+    {
+      "source": "https://files.pythonhosted.org/packages/1a/25/f5087a8f382e197a73672768b389d020b9d92e38371c3b0fc6dd883bbb34/vllm-0.30.0-cp38-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "ef52ee58c410ead0b8afb190838fa4cbcb52075596f67862a03859d984966ac4",
+      "role": "native runtime"
+    }
+  ],
+  "pythonAndConfigurationFiles": [
+    "vllm/config/model.py",
+    "vllm/config/parallel.py",
+    "vllm/config/speculative.py",
+    "vllm/distributed/utils.py",
+    "vllm/distributed/weight_transfer/factory.py",
+    "vllm/distributed/weight_transfer/runai_streamer_engine.py",
+    "vllm/engine/arg_utils.py",
+    "vllm/entrypoints/cli/serve.py",
+    "vllm/env_override.py",
+    "vllm/envs.py",
+    "vllm/logger.py",
+    "vllm/model_executor/determinism/batch_invariant.py",
+    "vllm/model_executor/layers/fused_moe/configs/E=24,N=3072,device_name=NVIDIA_GB200.json",
+    "vllm/model_executor/layers/fused_moe/experts/triton_moe.py",
+    "vllm/model_executor/layers/fused_moe/modular_kernel.py",
+    "vllm/model_executor/layers/fused_moe/prepare_finalize/naive_dp_ep.py",
+    "vllm/model_executor/model_loader/reload/layerwise.py",
+    "vllm/model_executor/models/config.py",
+    "vllm/model_executor/models/grug_dspark.py",
+    "vllm/model_executor/models/grugmoe.py",
+    "vllm/model_executor/models/pixtral.py",
+    "vllm/model_executor/models/qwen3_dspark.py",
+    "vllm/model_executor/models/registry.py",
+    "vllm/reasoning/__init__.py",
+    "vllm/reasoning/grug_reasoning_parser.py",
+    "vllm/transformers_utils/config.py",
+    "vllm/transformers_utils/configs/__init__.py",
+    "vllm/transformers_utils/configs/grugmoe.py",
+    "vllm/transformers_utils/configs/speculators/algos.py",
+    "vllm/utils/network_utils.py",
+    "vllm/v1/attention/backends/short_conv_attn.py",
+    "vllm/v1/attention/ops/triton_attention_helpers.py",
+    "vllm/v1/core/kv_cache_utils.py",
+    "vllm/v1/core/sched/output.py",
+    "vllm/v1/core/sched/scheduler.py",
+    "vllm/v1/engine/utils.py",
+    "vllm/v1/executor/ray_utils.py",
+    "vllm/v1/kv_cache_interface.py",
+    "vllm/v1/spec_decode/llm_base_proposer.py",
+    "vllm/v1/spec_decode/online_eagle.py",
+    "vllm/v1/worker/gpu/model_runner.py",
+    "vllm/v1/worker/gpu/spec_decode/eagle/eagle3_utils.py",
+    "vllm/v1/worker/gpu_model_runner.py",
+    "vllm/v1/worker/gpu_worker.py"
+  ]
+}

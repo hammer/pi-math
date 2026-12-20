@@ -91,7 +91,7 @@ Run `npm run check` for type checking and tests. The [verification guide](docs/V
 
 ## Read and review
 
-[Documentation index](docs/README.md) · [Command reference](docs/USAGE.md#commands) · [Pochi setup](docs/LOCAL-MODELS.md#fm-pochi-on-vllm) · [Architecture](docs/ARCHITECTURE.md) · [Research and limitations](docs/RESEARCH.md) · [Issues](https://github.com/hammer/pi-math/issues)
+[Documentation index](docs/README.md) · [Command reference](docs/USAGE.md#commands) · [Pochi setup](docs/LOCAL-MODELS.md#fm-pochi-on-vllm) · [Mochi on eight B300s](docs/MOCHI.md) · [Architecture](docs/ARCHITECTURE.md) · [Research and limitations](docs/RESEARCH.md) · [Issues](https://github.com/hammer/pi-math/issues)
 
 Pi Math adapts ideas from [Stellar Colosseum](https://arxiv.org/abs/2609.15983) and [Discovering mathematical concepts through a multi-agent system](https://arxiv.org/abs/2603.04528).
 

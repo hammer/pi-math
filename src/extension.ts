@@ -211,7 +211,9 @@ export default function mathExtension(pi: ExtensionAPI): void {
     function broker(ctx: ExtensionContext, signal: AbortSignal) {
         const cfg = w.proof?.config ?? w.settings.inference;
         return new Broker(new PiWorker(ctx, cfg), cfg, async (record) => { w.audit.push(await store!.put(record)); await save(ctx); }, signal, (info) => {
-            const phase = info.phase === "answer" ? "answer started" : info.phase === "repetition" ? "possible repetition" : "generating";
+            const phase = info.phase === "answer" ? "answer started"
+                : info.phase === "repetition" ? "possible reasoning repetition"
+                : info.phase === "answer-repetition" ? "possible answer repetition" : "generating";
             const timing = info.elapsedMs === undefined ? "" : ` · ${phase} at ${Math.round(info.elapsedMs)} ms`;
             activeProgress = info.done ? null : `${info.role} (${info.call}/${info.maxCalls})${timing}`;
             status(ctx);

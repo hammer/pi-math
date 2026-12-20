@@ -4,6 +4,7 @@ import { emptyProgress, frontier, reviseGraph } from "./graph.ts";
 import { Broker, BudgetError, InvalidResponseError, isRejectedOutput, settleAll, throwIfAborted,
     type AuditRecord, type Worker, type WorkerProgress } from "./inference.ts";
 import { validateSection } from "./proof.ts";
+import { repetitionSummary } from "./repetition.ts";
 import { ExampleSchema, ConfigSchema, Id, ProgressSchema, ShortText, Text, generationFor, sectionSchemaFor, serious,
     type Config, type Objection, type Progress, type Review } from "./schema.ts";
 import { assemble, blindCheck, checks, compileStudy, currentReview, reconcile, type Bodies, type BoundCheck, type Study } from "./proof-review.ts";
@@ -330,6 +331,7 @@ export function planSummary(r: StudyReport) {
         status: r.status, elapsedMs: r.elapsedMs, calls: r.usage.calls, input: r.usage.input, output: r.usage.output,
         reservedOutputTokens: r.usage.reservedOutputTokens, failedCalls: r.records.filter(a => a.error).length,
         lengthStops: r.records.filter(a => a.response?.stopReason === "length").length,
+        ...repetitionSummary(r.records),
         acceptedSections: Object.values(r.progress).filter(p => p.status === "accepted").length, repaired: !!r.repair,
         assembled: !!r.bodies, invalidChecks: r.reconciliation?.invalid.length ?? null,
         seriousFindings: r.reconciliation?.objections.filter(o => serious([o])).length ?? null,

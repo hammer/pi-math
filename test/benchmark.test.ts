@@ -55,6 +55,30 @@ test("an opt-in repetition warning fires once without changing the stream or exp
     check("𝕏".repeat(11999));
 });
 
+test("answer windows accumulate streamed text independently from reasoning on both APIs", async () => {
+    for (const responses of [true, false]) {
+        const chunk = (answer: boolean, count: number) => {
+            const text = "𝕏".repeat(count);
+            const event = responses
+                ? { type: answer ? "response.output_text.delta" : "response.reasoning_summary_text.delta", delta: text }
+                : { choices: [{ delta: { [answer ? "content" : "reasoning_content"]: text } }] };
+            return "data: " + JSON.stringify(event) + "\n\n";
+        };
+        const check = async (wire: string, enabled = true) => {
+            const events: string[] = [];
+            const response = new Response(wire, { headers: { "content-type": "text/event-stream" } });
+            assert.equal(await observeDeltas(response, kind => events.push(kind), enabled).text(), wire);
+            return events;
+        };
+        const short = chunk(false, 11999) + chunk(true, 6000) + chunk(true, 5999);
+        assert.deepEqual(await check(short), ["reasoning", "answer"]);
+        const long = short + chunk(true, 1) + chunk(true, 6000).repeat(3);
+        assert.deepEqual(await check(long), ["reasoning", "answer", "answer-repetition"]);
+        assert.deepEqual(await check(long, false), ["reasoning", "answer"]);
+        assert.deepEqual(await check(chunk(true, 12000)), ["answer", "answer-repetition"]);
+    }
+});
+
 test("the soft compression warning requires sustained repetition", () => {
     let alerts = 0;
     const inspect = repetitionObserver(() => alerts++);

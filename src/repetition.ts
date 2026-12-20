@@ -1,4 +1,17 @@
 import { deflateSync } from "node:zlib";
+import type { AuditRecord } from "./inference.ts";
+
+export function repetitionSummary(records: readonly AuditRecord[]) {
+    let repetitionAlerts = 0, reasoningRepetitionAlerts = 0, answerRepetitionAlerts = 0;
+    for (const { response } of records) {
+        const reasoning = response?.settings?.repetitionDetected === true;
+        const answer = response?.settings?.answerRepetitionDetected === true;
+        if (reasoning || answer) repetitionAlerts++;
+        if (reasoning) reasoningRepetitionAlerts++;
+        if (answer) answerRepetitionAlerts++;
+    }
+    return { repetitionAlerts, reasoningRepetitionAlerts, answerRepetitionAlerts };
+}
 
 // Pochi's primary compression test. Inspect only a bounded window in memory.
 // https://github.com/fieldsmodelorg/pochi-imo26/blob/f7b26d683a9c139a5991d2bae48f3392920af9f2/evaluation/harness/loop_detect.py#L34-L121

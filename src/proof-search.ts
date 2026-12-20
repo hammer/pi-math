@@ -5,6 +5,7 @@ import { hash } from "./store.ts";
 import { StageRunner, stageBudget } from "./tree.ts";
 import { validateSection } from "./proof.ts";
 import { PROMPTS } from "./prompts.ts";
+import { repetitionSummary } from "./repetition.ts";
 import { EVALUATION_TASKS } from "./evaluation.ts";
 
 export const SearchTaskSchema = z.object({
@@ -107,7 +108,7 @@ export function searchSummary(r: SearchReport) {
         calls: r.usage.calls, input: r.usage.input, output: r.usage.output, reservedOutputTokens: r.usage.reservedOutputTokens,
         outputPerSecond: known && r.elapsedMs > 0 ? r.usage.output * 1000 / r.elapsedMs : null,
         failedCalls: r.records.filter(a => a.error).length, lengthStops: stops.length,
-        repetitionAlerts: r.records.filter(a => a.response?.settings?.repetitionDetected === true).length,
+        ...repetitionSummary(r.records),
         reportedLengthStopTokens: stops.reduce((sum, a) => sum + (a.response?.usage?.output ?? 0), 0),
         drafts: r.drafts.length, originals: originals.length, eligible: r.ranked.length,
         originalDraftsUsed: r.plan.widths.length > 1 ? originals.filter(d => seen.has(d.id)).length : null,

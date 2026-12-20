@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -13,6 +13,7 @@ import { PRESETS } from "../src/presets.ts";
 import { probe } from "../src/onboarding.ts";
 import { ConfigSchema, generationFor, ReviewSchema, SectionSchema } from "../src/schema.ts";
 import { responseInstruction } from "../src/response-instruction.ts";
+import { repetitionSummary } from "../src/repetition.ts";
 
 async function fixture(compat: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
     const modelId = typeof extra.id === "string" ? extra.id : "deepseek-v4.1-flash";
@@ -58,6 +59,30 @@ async function fixture(compat: Record<string, unknown> = {}, extra: Record<strin
     } };
 }
 const answer = z.object({ answer: z.number() }).strict();
+
+test("Mochi sends explicit template thinking with native JSON and the reserved cap", async () => {
+    const profiles = JSON.parse(await readFile("examples/mochi/models.json", "utf8"));
+    const { inference } = JSON.parse(await readFile("examples/mochi/long-search.json", "utf8"));
+    const provider = profiles.providers[inference.models.default.provider];
+    const model = provider.models[0];
+    assert.equal(model.id, inference.models.default.id);
+    const f = await fixture({}, model);
+    try {
+        const cfg = ConfigSchema.parse({ ...inference, models: {} });
+        const broker = new Broker(new PiWorker(f.ctx, cfg), cfg);
+        for (const role of ["section/generate", "section/select"])
+            assert.deepEqual(await broker.ask(role, "Compute", {}, answer), { answer: 4 });
+        assert.deepEqual(f.seen.map(p => p.max_tokens), [128000, 56000]);
+        assert.deepEqual(f.seen.map(p => p.temperature), [1, 0.3]);
+        for (const payload of f.seen) {
+            assert.deepEqual(payload.chat_template_kwargs, { enable_thinking: true });
+            assert.equal(payload.reasoning_effort, undefined);
+            assert.equal(payload.top_p, 0.95);
+            assert.equal(payload.response_format.type, "json_schema");
+            assert.equal(payload.stream_options.include_usage, true);
+        }
+    } finally { await f.cleanup(); }
+});
 
 test("compact prompts retain full wire constraints and validate every answer", async () => {
     const f = await fixture();
@@ -210,6 +235,30 @@ test("provider failures, truncation, malformed JSON and tool calls fail without 
             await assert.rejects(new Broker(new PiWorker(f.ctx, cfg), cfg).ask("test", "Compute", {}, answer));
             assert.equal(f.seen.length, before + 1);
         }
+    } finally { await f.cleanup(); }
+});
+
+test("answer alerts preserve validation, usage and first-delta timing, including when both channels repeat", async () => {
+    const f = await fixture();
+    try {
+        const cfg = ConfigSchema.parse({ observeRepetition: true });
+        const progress: WorkerProgress[] = [], timings: CallMeasurement[] = [], records: AuditRecord[] = [];
+        const broker = new Broker(new PiWorker(f.ctx, cfg), cfg, async record => { records.push(record); },
+            undefined, event => progress.push(event));
+        const value = { answer: "repeated formula ".repeat(900) };
+        f.set({ content: JSON.stringify(value), reasoning: false });
+        assert.deepEqual(await broker.ask("test", "Compute", {}, z.object({ answer: z.string() }), undefined,
+            sample => timings.push(sample)), value);
+        assert.deepEqual(progress.map(p => p.phase), [undefined, "answer", "answer-repetition", undefined]);
+        assert.equal(timings[0]!.firstAnswerMs, progress[1]!.elapsedMs);
+        assert.equal(timings[0]!.firstTokenMs, progress[1]!.elapsedMs);
+        assert.equal(records[0]!.response?.settings?.repetitionDetected, undefined);
+        assert.equal(records[0]!.response?.settings?.answerRepetitionDetected, true);
+        f.set({ reasoning: true, repeats: 400, finish: "length" });
+        await assert.rejects(broker.ask("test", "Compute", {}, answer), /ended with length/);
+        assert.deepEqual(repetitionSummary(records), { repetitionAlerts: 2, reasoningRepetitionAlerts: 1, answerRepetitionAlerts: 2 });
+        assert.equal(broker.usage.output, 40);
+        assert.doesNotMatch(JSON.stringify(progress), /Private scratch|repeated formula/);
     } finally { await f.cleanup(); }
 });
 
