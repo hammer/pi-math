@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatZodError, generationFor, parseJson, type Config } from "./schema.ts";
 import { responseInstruction } from "./response-instruction.ts";
-export type DeltaKind = "reasoning" | "answer";
+export type DeltaKind = "reasoning" | "answer" | "repetition";
 export type WorkerFailureReason = "length" | "toolUse" | "empty" | "aborted" | "error";
 export interface CallMeasurement {
     queueMs: number;
@@ -51,6 +51,12 @@ export interface WorkerResponse {
 /** A provider returned a response that cannot be used as a mathematical answer. */
 export class WorkerResponseError extends Error {
     constructor(message: string, readonly response: WorkerResponse) { super(message); }
+}
+export class InvalidResponseError extends Error {}
+/** Limit recovery to rejected model outputs. Transport, persistence, budget and cancellation failures propagate. */
+export function isRejectedOutput(e: unknown): boolean {
+    return e instanceof InvalidResponseError || (e instanceof z.ZodError && "auditId" in e)
+        || (e instanceof WorkerResponseError && (e.response.stopReason === "length" || e.response.stopReason === "stop"));
 }
 export interface Worker {
     complete(request: WorkerRequest): Promise<WorkerResponse>;
@@ -129,13 +135,31 @@ export class Broker {
     private serial = 0;
     private activeCalls = 0;
     private runId = randomUUID();
-    constructor(readonly worker: Worker, readonly config: Config, readonly audit: AuditSink = async () => { }, readonly signal?: AbortSignal, readonly onProgress?: (info: WorkerProgress) => void) {
+    constructor(readonly worker: Worker, readonly config: Config, readonly audit: AuditSink = async () => { }, readonly signal?: AbortSignal, readonly onProgress?: (info: WorkerProgress) => void, private lengthRetryTokens?: number) {
         this.limiter = new Semaphore(config.concurrency);
+        if (lengthRetryTokens !== undefined && (!Number.isSafeInteger(lengthRetryTokens) || lengthRetryTokens < 128))
+            throw new Error("Invalid length retry budget");
     }
     cancel(): void { this.stop.abort(); }
     async ask<T>(role: string, instruction: string, input: unknown, schema: z.ZodType<T>, validate?: (value: T) => void, measure?: (sample: CallMeasurement) => void): Promise<T> {
         const generation = generationFor(this.config, role);
         const maxOutputTokens = generation.maxOutputTokens ?? this.config.maxOutputTokens;
+        try {
+            return await this.askOnce(role, instruction, input, schema, maxOutputTokens, validate, measure);
+        } catch (error) {
+            // An optional, single fresh attempt for the entire experiment. Never
+            // continue partial JSON or reuse reasoning. Ballots always abstain.
+            if (!(error instanceof WorkerResponseError) || error.response.stopReason !== "length"
+                || !this.lengthRetryTokens || role.endsWith("/select")) throw error;
+            const cap = Math.min(this.lengthRetryTokens, maxOutputTokens);
+            if (generation.thinkingBudget && generation.thinkingBudget + (generation.finalAnswerReserve ?? 1024) > cap)
+                throw error;
+            this.lengthRetryTokens = undefined;
+            return this.askOnce(role, instruction + "\nFresh attempt after a length stop. Give a shorter, self-contained answer. State any gaps honestly.", input, schema, cap, validate, measure);
+        }
+    }
+    private async askOnce<T>(role: string, instruction: string, input: unknown, schema: z.ZodType<T>, maxOutputTokens: number, validate?: (value: T) => void, measure?: (sample: CallMeasurement) => void): Promise<T> {
+        const generation = generationFor(this.config, role);
         const { system, prompt, jsonSchema } = workerPrompt(role, instruction, input, schema, generation.structuredOutput === "json-schema-compact");
         if (prompt.length + system.length > this.config.maxInputChars)
             throw new BudgetError("Input exceeds configured context limit; narrow the research task or raise maxInputChars explicitly");
@@ -215,10 +239,10 @@ export class Broker {
                 workerFailure = reason === "length" || reason === "toolUse" || reason === "aborted" ? reason
                     : reason === "stop" && !response.text.trim() ? "empty" : "error";
                 if (rejected) throw rejected;
-                throw new Error(`Research worker ended with ${reason}`);
+                throw new WorkerResponseError(`Research worker ended with ${reason}`, response);
             }
             if (response.text.length > maxOutputTokens * 40)
-                throw new Error("Worker output exceeds response size limit");
+                throw new InvalidResponseError("Worker output exceeds response size limit");
             let value: T;
             try {
                 value = parseJson(response.text, schema);
@@ -231,7 +255,7 @@ export class Broker {
                     throw tagged;
                 }
                 if (parseError instanceof SyntaxError)
-                    throw new Error(`Invalid JSON from ${role}: ${parseError.message}`);
+                    throw new InvalidResponseError(`Invalid JSON from ${role}: ${parseError.message}`);
                 throw parseError;
             }
             // Keep a local rejection on the same audit record as the rejected draft.

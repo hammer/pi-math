@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { ConfigSchema } from "../src/schema.ts";
 import { observeDeltas } from "../src/adapter.ts";
+import { repetitionObserver } from "../src/repetition.ts";
 import { benchmark, benchmarkBatch, benchmarkConfig, benchmarkPlan } from "../src/benchmark.ts";
 import type { WorkerRequest } from "../src/inference.ts";
 
@@ -39,6 +40,35 @@ test("stream timing handles fragmented UTF-8, empty deltas, comments and multi-l
     assert.deepEqual(events, ["reasoning", "answer"]);
     const plain = new Response("no stream");
     assert.equal(observeDeltas(plain, () => assert.fail()), plain);
+});
+
+test("an opt-in repetition warning fires once without changing the stream or exposing text", async () => {
+    const chunk = (delta: object) => "data: " + JSON.stringify({ choices: [{ delta }] }) + "\n\n";
+    const wire = chunk({ reasoning_content: "private".repeat(1000) }).repeat(5) + chunk({ content: "answer" }) + "data: [DONE]\n\n";
+    for (const enabled of [true, false]) {
+        const events: string[] = [];
+        const response = new Response(wire, { headers: { "content-type": "text/event-stream" } });
+        assert.equal(await observeDeltas(response, kind => events.push(kind), enabled).text(), wire);
+        assert.deepEqual(events, enabled ? ["reasoning", "repetition", "answer"] : ["reasoning", "answer"]);
+    }
+    const check = repetitionObserver(() => assert.fail("short repetition"));
+    check("𝕏".repeat(11999));
+});
+
+test("the soft compression warning requires sustained repetition", () => {
+    let alerts = 0;
+    const inspect = repetitionObserver(() => alerts++);
+    // Each window repeats ~1,200 distinct pseudorandom characters ten times.
+    let seed = 1;
+    const block = Array.from({ length: 1200 }, () => {
+        seed = Math.imul(1664525, seed) + 1013904223;
+        return String.fromCharCode(33 + (seed >>> 16) % 90);
+    }).join("");
+    const value = block.repeat(30);
+    inspect(value.slice(0, 30999));
+    assert.equal(alerts, 0);
+    inspect(value.slice(30999));
+    assert.equal(alerts, 1);
 });
 
 test("performance CLI defaults to an offline bounded plan, including warm-up", async () => {

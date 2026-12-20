@@ -91,6 +91,56 @@ Parent-agent tools are a separate optional acceptance exercise. In a fresh Pi se
 
 Before calling a recipe validated end to end, also complete the beginner theorem through its route and plan gates and export, cancel a running request, and inspect the recovered state. Store the report, human judgments, software versions, hardware and failures together. Update the preset status only with that evidence.
 
+## Compare proof search strategies
+
+Use the separate [proof search runner](../examples/evaluate-proof-search.ts) to study one fixed proof obligation. It never changes a proof session, approves a route or accepts a proof. The default task is the [minimum enclosing ball problem](../examples/proof-search/geometry.json) from [#24](https://github.com/hammer/pi-math/issues/24). Supply `--task file.json` for another statement. Include a nonempty `problem` string and, if needed, `assumptions` (strings), `dependencies` (objects with `id` and `claim`) and `objections` from the existing ledger. Verify these inputs before running the experiment. Changing any of them requires a new run.
+
+Two other fixed tasks reproduce the [tree bound](../examples/proof-search/tree.json) and [uniform convergence](../examples/proof-search/convergence.json) problems. Use the [geometry reference proof](POCHI-GEOMETRY.md) and [claim-by-claim checks](#score-a-proof-one-claim-at-a-time) when grading, including the two counterexamples separately. Keep those checks out of the worker prompts.
+
+Preview a run without loading credentials, contacting a server or writing results.
+
+```sh
+npm run evaluate:search -- --variant repair --settings examples/pochi/long-search.json --seconds 4800 --retry-tokens 16384
+```
+
+| Variant | First drafts | New drafts from critiques | Reviews | Ballots | Maximum calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `single` | 1 | 0 | 0 | 0 | 1 |
+| `compact` | 4 | 2 then 1 | 7 | 0 | 14 |
+| `balanced` | 4 | 2 then 1 | 7 | 0 | 14 |
+| `independent` | 6 | 0 | 6 | 2 | 14 |
+| `repair` | 4 | 2 | 6 | 2 | 14 |
+
+The reference reproduces the direct prompt used for standalone problems in #24. Compact and balanced both return the reviewed root when eligible. Only the parent sampling differs. Repair gives each reviser three drafts and their critiques when all four originals are available. Both selection variants keep every reviewed draft eligible across rounds. They exclude incomplete drafts, declared gaps and unresolved serious objections. Invalid outputs and their costs remain in the audit. A missing review disqualifies that draft. Shared objections about the target and human objections follow every candidate unless the reviewers for that candidate explicitly resolve them. A human override stays visible.
+
+The shortlist orders eligible drafts by the fewest remaining concerns with seeded tie-breaking. A sole survivor goes directly to review. With two finalists the selector gets the statement, assumptions, dependencies and two proof bodies in both orders. It gets no reviews, rank or source IDs. Both votes must identify the same draft. A split, invalid ballot, explicit abstention or empty pool returns no proof. A winner still needs independent checking.
+
+For a live run, use a settings file with a default worker and a matching Pi registry. The [long Pochi example](../examples/pochi/long-search.json) assumes the [optimized server](LOCAL-MODELS.md#change-one-factor-per-trial) with four sequences, the checked DFlash draft and `--context 262144`. In a dedicated copy of [the benchmark model entry](../examples/pochi/benchmark-models.json), set `contextWindow` to 262144 and `maxTokens` to 128000. Confirm the server actually loaded this context. The 128,000-token cap includes reasoning. Ballots have a 56,000-token cap. These limits can be expensive. The example reserves up to 1,648,000 tokens for repair and 1,792,000 for a compact tree. Choose lower caps if needed.
+
+```sh
+npm run evaluate:search -- --variant repair --settings examples/pochi/long-search.json \
+  --seconds 4800 --retry-tokens 16384 --live --out test-output/search/repair.json \
+  --label 'Describe the actual weights, revision, runtime and hardware'
+```
+
+Each call counts against the limits, including failures. By default there are no retries. For multi-call runs, `--retry-tokens` allows **one** fresh attempt on the first eligible length stop, capped at the smaller of that amount and the original cap. The fresh request asks for a shorter answer to the original task. The truncated response remains a failure. No partial response is supplied as evidence. A retry uses a call slot, so it can prevent the two ballots or exhaust the budget before a root. Ballots are never retried. `--seconds` limits the entire run, including queued calls. The configured worker timeout also applies.
+
+The final summary includes the first locally valid draft time, reported tokens, elapsed time, failed calls, length stops and repetition alerts. Throughput includes failed requests and returns null if any request lacks output usage. `originalDraftsUsed` counts distinct first-round drafts in the parent lists of reviewed revisions. This measures exposure. It cannot tell whether a good argument survived rewriting.
+
+The long profile enables `inference.observeRepetition`. For compatible OpenAI event streams, this runs the [Pochi compression test](https://github.com/fieldsmodelorg/pochi-imo26/blob/f7b26d683a9c139a5991d2bae48f3392920af9f2/evaluation/harness/loop_detect.py#L34-L121) on a rolling 12,000-character reasoning window. Every 1,000 characters it checks the compressed byte fraction. A fraction below 5% once or below 18% for 20 consecutive checks triggers one warning. Legitimate repetition can also trigger it. Only the flag appears in Pi Math's worker settings. The observer leaves the output and stopping policy unchanged. An absent alert can mean no reasoning stream was available. Omit the setting to disable the diagnostic.
+
+### Grade the drafts without seeing ranks
+
+Keep the reports private. They include the task, prompts, final answers, objections and timing. For a comparison, fix tasks, seeds, checkpoint, sampling, call ceiling, total output allowance and deadline before running each variant. Include the one-shot reference and use held-out problems for decisions about deployment. A grouping seed controls the local shuffle. It cannot ensure identical model sampling.
+
+```sh
+npm run grade:search -- --out test-output/search/blind.json test-output/search/repair.json test-output/search/compact.json
+# Have an independent reviewer fill in correct (true or false) and reason for each proof.
+npm run grade:search -- --grades test-output/search/blind.json test-output/search/repair.json test-output/search/compact.json
+```
+
+Identical proof bodies on the same target appear once. The grading file still contains your problem and answers. The scorer checks the saved target and draft hashes, then reports whether each run contained a correct draft, shortlisted one, ranked one first and delivered one. A null result means no selection. Count abstentions, errors, incomplete runs and invalid approvals separately. Report elapsed time and actual input and output usage alongside reservations. Keep selection experimental until blind grading shows more correct answers at comparable cost without more false approvals or lost objections.
+
 ## Benchmark serving
 
 Use `npm run benchmark:serving` to compare one serving configuration at a time. Use the six-case evaluation above for private review of the actual mathematics. The performance runner discards model text and only writes a metrics report. Both commands default to a dry run.

@@ -1,0 +1,3 @@
+{
+  "problem": "Let T be a finite tree with n >= 2 vertices, L leaves and no vertex of degree 2. Prove L >= (n+2)/2. Characterize equality, including n=2, and show equality occurs for arbitrarily large n."
+}

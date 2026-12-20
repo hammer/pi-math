@@ -153,7 +153,7 @@ One step can run generation, criticism and curation. Each step or run gets a new
 
 The example reproduces the **tested** cap. Four requests spent it entirely on reasoning. For comparison, the [authors' medium configuration](https://github.com/fieldsmodelorg/pochi-imo26/blob/463682bbf4137dac6366246ee7aefa1b0d0a4a68/config-model-step225-budget-medium.yaml#L29-L72) allows a 128,000-token first segment, with separate continuations in their harness. To test a larger first segment in Pi Math, change all three layers together.
 
-| Setting | Tested example | Longer experiment, hardware fit unverified |
+| Setting | Tested example | Longer experiment |
 | --- | ---: | ---: |
 | Server `--max-model-len`, Pi `contextWindow`, worker `generation.default.contextWindow` | 65,536 | 262,144 |
 | Pi `maxTokens` and worker `maxOutputTokens` | 32,768 | 128,000 |
@@ -161,7 +161,7 @@ The example reproduces the **tested** cap. Four requests spent it entirely on re
 
 Check server memory and concurrency before raising its context. Pi Math reserves space for the prompt in addition to the output. At 42 generated tokens per second, 128,000 tokens alone take about 51 minutes. A timeout cancels the whole invocation. The example's 1,048,576 reserved tokens cover eight full 128,000-token reservations, even though the call limit is 32. Keep this limit if you want that bound. Run `/math doctor` again after changing settings.
 
-Pi Math stops on truncation. It does not automatically continue a partial JSON response or run the authors' loop detector. Inspect the [failure record](USAGE.md#troubleshoot-a-proof-session) before spending more tokens.
+Interactive Pi Math stops on truncation. Inspect the [failure record](USAGE.md#troubleshoot-a-proof-session) before spending more tokens. The separate [proof search pilot](EVALUATION.md#compare-proof-search-strategies) supports one fresh budgeted attempt. Its [long profile](../examples/pochi/long-search.json) uses a one-hour per-call timeout, up to four workers and an optional repetition warning. See the [geometry run](POCHI-GEOMETRY.md) for the measured tradeoffs on one H200.
 
 ## Verify the server and keep a record
 

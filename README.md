@@ -123,6 +123,7 @@ An optional Lean adapter runs a deterministic translation in a locally configure
 - [Local engines, Bonsai, Unsloth, and ds4](docs/LOCAL-MODELS.md)
 - [Model recommendations and generation settings](docs/MODELS.md)
 - [Opt-in model evaluation and human adjudication](docs/EVALUATION.md)
+- [Compare proof synthesis, repair and blind selection on one theorem](docs/EVALUATION.md#compare-proof-search-strategies)
 - [Serving benchmarks](docs/EVALUATION.md#benchmark-serving) and [experimental Pochi deployment on Nebius](docs/LOCAL-MODELS.md#benchmark-pochi-on-nebius)
 - [Onboarding implementation plan and review](docs/ONBOARDING-PLAN.md)
 - [User guide, command reference, and budgets](docs/USAGE.md)

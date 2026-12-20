@@ -1,15 +1,33 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { Broker, BudgetError, seededRandom, sample, settleAll } from "./inference.ts";
+import { Broker, BudgetError, isRejectedOutput, seededRandom, sample, settleAll } from "./inference.ts";
 import { generationFor, reviewSchemaFor, resolutionsFor, type Bundle, type Objection, type Config, type IssueSchema } from "./schema.ts";
 const PERSPECTIVES = ["constructive proof", "extremal and boundary cases", "alternative representation", "reduction to known results", "algebraic or invariant approach", "counterexample and minimal hypotheses"];
 const ATTACK = "Independently attack the current artifact. Check target mismatch, hidden hypotheses, circular reasoning, undeclared dependencies, citations, boundary cases and unexecuted computational claims. Test each example against each hypothesis. Do not repair the artifact. Every serious objection needs a concrete claim and reason. Review all inherited objections against the current text. Resolve one only with a specific mathematical argument or an explicit explanation that the revised artifact no longer uses the attacked claim. Copy the entire inheritedObjections[].id verbatim into resolved. With no inherited objections return resolved=[]. Put new concerns in issues. Never resolve by vote or agreement. Return section IDs for cross-section defects. An empty objection list is not certification.";
 
+export function reviewInstruction(stage: string) {
+    if (stage === "explore" || stage === "gate")
+        return `${ATTACK} This is a route assessment. Test whether each step would work. Full section proofs come later. Distinguish an unsupported central claim from a routine proof task.`;
+    if (stage === "section")
+        return `${ATTACK} Check each required direction and case of the assigned claim against the proof body and permitted dependencies. When the task requires a self-contained proof, identify each auxiliary result outside the allowed background and locate its proof. A missing required proof is a major issue even if the result is standard or named. Check this before resolving earlier objections.`;
+    return ATTACK;
+}
 export interface TreeOptions<T> {
     validate?: (value: T) => void;
     intrinsicIssues?: (value: T) => z.infer<typeof IssueSchema>[];
     preserveAllObjections?: boolean;
     inheritedObjections?: Objection[];
+}
+/** Shuffle once per layer, then deal consecutive groups, wrapping at the end.
+ * The exposure counts differ by at most one, even on a partial last cycle.
+ */
+export function parentGroups<T>(pool: readonly T[], width: number, size: number, random: () => number, grouping: Config["grouping"]) {
+    if (grouping !== "balanced")
+        return Array.from({ length: width }, () => sample(pool, size, random));
+    const order = sample(pool, pool.length, random);
+    const count = Math.min(size, order.length);
+    return Array.from({ length: width }, (_, i) =>
+        Array.from({ length: count }, (_, j) => order[(i * count + j) % order.length]!));
 }
 class RejectedDraft extends Error {
     constructor(readonly draft: unknown, cause: unknown) {
@@ -39,7 +57,14 @@ export class StageRunner {
         if (error) throw new BudgetError(`Stage ${stage} ${error}`);
     }
     async run<T>(stage: string, instruction: string, input: unknown, schema: z.ZodType<T>, options: TreeOptions<T> = {}): Promise<Bundle<T>> {
-        this.checkBudget(stage);
+        const { layers } = await this.runLayers(stage, instruction, input, schema, options);
+        return layers.at(-1)![0]!;
+    }
+    /** Evaluation can stop before the root and compare intact, reviewed drafts.
+     * Ordinary proof stages always use the configured single-root tree. */
+    async runLayers<T>(stage: string, instruction: string, input: unknown, schema: z.ZodType<T>, options: TreeOptions<T>, widths = this.config.widths, keepValidSiblings = false) {
+        const { error } = stageBudget(stage, this.broker.config, { ...this.config, widths });
+        if (error) throw new BudgetError(`Stage ${stage} ${error}`);
         const stageId = `s-${this.runId}-${++this.serial}`;
         const targetObjections = new Map<string, Objection>();
         const merge = (groups: readonly (readonly Objection[])[]) => [...new Map(groups.flat().map(o => [o.id, o])).values()];
@@ -50,9 +75,7 @@ export class StageRunner {
             const intrinsic = (options.intrinsicIssues?.(value) ?? []).map((issue, i) => ({ ...issue, id: `${id}-finding-${i}`, source: id }));
             const all = merge([inherited, intrinsic]);
             const reviewSchema = reviewSchemaFor(all);
-            const instruction = ["explore", "gate"].includes(stage)
-                ? `${ATTACK} This is a route assessment. Test whether each step would work. Full section proofs come later. Distinguish an unsupported central claim from a routine proof task.`
-                : ATTACK;
+            const instruction = reviewInstruction(stage);
             const reviews = await settleAll(Array.from({ length: this.config.reviewers }, async (_, i) => {
                 const reviewId = `${id}-review-${i}`;
                 const judgment = await askValidated(`${stage}/critic`, instruction, { task: input, artifact: value, inheritedObjections: all, proposedResolutions, perspective: PERSPECTIVES[i % PERSPECTIVES.length] }, reviewSchema);
@@ -122,22 +145,34 @@ export class StageRunner {
             }
             throw new Error("Unreachable: maxSectionAttempts is at least one");
         };
-        let population = await settleAll(Array.from({ length: this.config.widths[0]! }, async (_, i) => {
+        const collect = async (jobs: Promise<Bundle<T>>[]) => {
+            if (!keepValidSiblings) return settleAll(jobs);
+            const results = await settleAll(jobs.map(job => job.catch(e => {
+                if (!isRejectedOutput(e)) throw e;
+                return null; // The failed call is still charged and in the audit.
+            })));
+            return results.filter(result => result !== null);
+        };
+        let population = await collect(Array.from({ length: widths[0]! }, async (_, i) => {
             const id = `${stageId}-leaf-${i}`;
             const value = await askValidated(`${stage}/generate`, instruction, { task: input, perspective: PERSPECTIVES[i % PERSPECTIVES.length], candidate: i }, schema, v => v);
             return review(id, value, options.inheritedObjections ?? [], [], []);
         }));
-        for (let level = 1; level < this.config.widths.length; level++) {
-            const groups = Array.from({ length: this.config.widths[level]! }, () => sample(population, this.config.sampleSize, this.random));
-            const isRoot = level === this.config.widths.length - 1;
-            population = await settleAll(groups.map(async (group, i) => {
+        const layers = [population];
+        for (let level = 1; level < widths.length && population.length; level++) {
+            const groups = parentGroups(population, widths[level]!, this.config.sampleSize, this.random, this.config.grouping);
+            // Freeze the shared ledger before dispatch so sibling completion order
+            // cannot affect a prompt. A final repair layer can have several roots.
+            const shared = level === widths.length - 1 ? [...targetObjections.values()] : [];
+            population = await collect(groups.map(async (group, i) => {
                 const id = `${stageId}-level-${level}-${i}`;
-                const inherited = merge([...group.map(c => c.objections), ...(isRoot ? [[...targetObjections.values()]] : [])]);
+                const inherited = merge([...group.map(c => c.objections), shared]);
                 const responseSchema = z.object({ value: schema, resolutions: resolutionsFor(inherited, "aggregator") }).strict();
                 const result = await askValidated(`${stage}/synthesize`, `${instruction}\nConstruct one new artifact from the sampled candidates AND critiques. Combine compatible mathematics, preserve useful minority routes, and retain uncertainty. Supply a disposition for any inherited objection you believe is repaired, refuted or irrelevant. Copy its full ID exactly. Return resolutions=[] if none. A separate reviewer decides whether it is discharged.`, { task: input, candidates: group, inheritedObjections: inherited }, responseSchema, r => r.value);
                 return review(id, result.value, inherited, result.resolutions, group.map(g => g.id));
             }));
+            layers.push(population);
         }
-        return population[0]!;
+        return { layers, shared: [...targetObjections.values()] };
     }
 }

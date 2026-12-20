@@ -97,6 +97,16 @@ export const SectionSchema = z.object({
     motivation: MotivationSchema.optional(),
 }).strict();
 export type Section = z.infer<typeof SectionSchema>;
+/** Constrain generation only. Stored sections still use the general schema. */
+export function sectionSchemaFor(assumptions: readonly string[], dependencies: readonly string[]) {
+    return SectionSchema.extend({
+        assumptions: SectionSchema.shape.assumptions.length(assumptions.length,
+            "Section changed the hypotheses. Copy task.assumptions exactly, including [] when empty."),
+        usedDependencies: dependencies.length
+            ? z.array(z.enum(dependencies, { error: "Section used an undeclared dependency" })).max(64)
+            : SectionSchema.shape.usedDependencies.max(0, "Section used an undeclared dependency. Return usedDependencies=[]."),
+    });
+}
 export const VerificationSchema = z.object({
     verdict: z.enum(["accept", "revise", "reexplore"]),
     summary: Text,
@@ -139,6 +149,9 @@ export const ConfigSchema = z.object({
     widths: z.array(z.number().int().min(1).max(128)).min(1).max(8).default([4, 2, 1]),
     abstractionWidths: z.array(z.number().int().min(1).max(128)).min(1).max(8).optional(),
     sampleSize: z.number().int().min(1).max(128).default(3),
+    // Missing in existing checkpoints, whose groups are sampled independently.
+    grouping: z.enum(["independent", "balanced"]).optional(),
+    observeRepetition: z.boolean().optional(),
     reviewers: z.number().int().min(1).max(4).default(1),
     concurrency: z.number().int().min(1).max(16).default(3),
     maxCalls: z.number().int().min(1).max(10000).default(160),

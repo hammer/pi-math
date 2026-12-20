@@ -1,0 +1,3 @@
+{
+  "problem": "Let f_n be continuous real-valued functions on a compact metric space, increasing pointwise (nondecreasing in n) to a continuous real-valued f. Prove uniform convergence without citing Dini's theorem. Then give two explicit counterexamples to uniform convergence, removing only compactness in one and only continuity of the limit in the other. Keep all functions bounded by 1 in absolute value in the examples."
+}

@@ -20,7 +20,7 @@ async function fixture(compat: Record<string, unknown> = {}, extra: Record<strin
     const seen: Record<string, any>[] = [];
     let sawRequest!: () => void;
     const received = new Promise<void>(resolve => { sawRequest = resolve; });
-    let reply = { status: 200, content: '{"answer":4}', finish: "stop", tool: false, reasoning: true, redirect: false, hang: false, disconnect: false, probe: false };
+    let reply = { status: 200, content: '{"answer":4}', finish: "stop", tool: false, reasoning: true, repeats: 1, redirect: false, hang: false, disconnect: false, probe: false };
     const server = createServer(async (req, res) => {
         let body = "";
         for await (const chunk of req) body += chunk;
@@ -31,7 +31,7 @@ async function fixture(compat: Record<string, unknown> = {}, extra: Record<strin
         if (reply.status !== 200) { res.writeHead(reply.status, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: "fixture error" } })); return; }
         res.writeHead(200, { "content-type": "text/event-stream" });
         const delta = (d: unknown, finish_reason: string | null = null) => res.write(`data: ${JSON.stringify({ id: "fixture", model: "deepseek-v4.1-flash", object: "chat.completion.chunk", choices: [{ index: 0, delta: d, finish_reason }] })}\n\n`);
-        if (reply.reasoning) delta({ reasoning_content: "Private scratch work is not final JSON." });
+        if (reply.reasoning) delta({ reasoning_content: "Private scratch work is not final JSON.".repeat(reply.repeats) });
         if (reply.tool) delta({ tool_calls: [{ index: 0, id: "bad", type: "function", function: { name: "shell", arguments: "{}" } }] });
         else {
             const review = { verdict: "reject", summary: "2 is an even prime", issues: [{ claim: "All primes odd", reason: "2 is even", severity: "fatal", scope: "target", sections: [] }], resolved: [] };
@@ -216,16 +216,17 @@ test("provider failures, truncation, malformed JSON and tool calls fail without 
 test("a length stop keeps usage and final text in the audit but never yields a result", async () => {
     const f = await fixture({ supportsUsageInStreaming: true });
     try {
-        const cfg = ConfigSchema.parse({ maxOutputTokens: 4096, maxReservedOutputTokens: 8192 });
+        const cfg = ConfigSchema.parse({ maxOutputTokens: 4096, maxReservedOutputTokens: 8192, observeRepetition: true });
         const records: AuditRecord[] = [];
         const broker = new Broker(new PiWorker(f.ctx, cfg), cfg, async record => { records.push(record); });
         // Even a complete-looking object cannot override the provider's stop reason.
         for (const content of ["", '{"answer":4}']) {
-            f.set({ finish: "length", content });
+            f.set({ finish: "length", content, repeats: 400 });
             await assert.rejects(broker.ask("section/generate", "Test", {}, answer), /ended with length/);
             const record = records.at(-1)!;
             assert.match(record.error!, new RegExp(`${content.length} final text characters`));
             assert.equal(record.response?.stopReason, "length");
+            assert.equal(record.response?.settings?.repetitionDetected, true);
             assert.equal(record.response?.settings?.maxOutputTokens, 4096);
             assert.equal(record.response?.text, content);
             assert.equal(record.response?.usage?.output, 20);

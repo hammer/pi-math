@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Api, Model, ModelsApiStreamOptions } from "@earendil-works/pi-ai";
 import { WorkerResponseError, type DeltaKind, type Worker, type WorkerRequest, type WorkerResponse } from "./inference.ts";
 import { generationFor, type Config, type Generation } from "./schema.ts";
+import { repetitionObserver } from "./repetition.ts";
 
 export type WorkerContext = Pick<ExtensionContext, "model" | "modelRegistry" | "scopedModels">;
 type Effort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -109,9 +110,10 @@ function object(value: unknown): Record<string, unknown> {
 
 // ExtensionContext exposes registry.complete, not the runtime stream. Observe the
 // first deltas in the guarded transport, leaving Pi in charge of parsing and auth.
-export function observeDeltas(response: Response, notify: (kind: DeltaKind) => void): Response {
+export function observeDeltas(response: Response, notify: (kind: DeltaKind) => void, detectRepetition = false): Response {
     if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) return response;
     const decoder = new TextDecoder();
+    const inspect = detectRepetition ? repetitionObserver(() => notify("repetition")) : undefined;
     let pending = "", reasoning = false, done = false;
     const nonempty = (value: unknown) => typeof value === "string" && value.length > 0;
     const observe = (event: string) => {
@@ -120,12 +122,13 @@ export function observeDeltas(response: Response, notify: (kind: DeltaKind) => v
         let chunk;
         try { chunk = JSON.parse(data); } catch { return; }
         const delta = chunk?.choices?.[0]?.delta;
-        const thinking = [delta?.reasoning, delta?.reasoning_content, delta?.reasoning_text].some(nonempty)
-            || (chunk?.type === "response.reasoning_summary_text.delta" && nonempty(chunk.delta));
+        const thinking = [delta?.reasoning, delta?.reasoning_content, delta?.reasoning_text,
+            chunk?.type === "response.reasoning_summary_text.delta" ? chunk.delta : undefined].find(nonempty);
         if (!reasoning && thinking) {
             reasoning = true;
             notify("reasoning");
         }
+        if (thinking) inspect?.(thinking);
         if (nonempty(delta?.content) || (chunk?.type === "response.output_text.delta" && nonempty(chunk.delta))) {
             done = true;
             notify("answer");
@@ -155,6 +158,7 @@ export class PiWorker implements Worker {
     constructor(readonly ctx: WorkerContext, readonly config: Config, private fetchImpl: typeof fetch = globalThis.fetch) { }
     async complete(request: WorkerRequest): Promise<WorkerResponse> {
         const { model, generation: g, reasoning, contextWindow } = workerSettings(this.ctx, this.config, request.role);
+        let repetitionDetected = false;
         const inputEstimate = estimateInputTokens(request.system, request.prompt);
         if (inputEstimate + request.maxOutputTokens > contextWindow)
             throw new Error(`Conservative input estimate (${inputEstimate}) plus output (${request.maxOutputTokens}) exceeds context (${contextWindow}). Narrow the task or configure a larger actual server context.`);
@@ -225,7 +229,11 @@ export class PiWorker implements Worker {
                     throw constraintError;
                 }
                 const response = await this.fetchImpl(input, { ...init, redirect: "error" });
-                return request.onDelta ? observeDeltas(response, request.onDelta) : response;
+                if (!request.onDelta && !this.config.observeRepetition) return response;
+                return observeDeltas(response, kind => {
+                    if (kind === "repetition") repetitionDetected = true;
+                    request.onDelta?.(kind);
+                }, this.config.observeRepetition);
             };
         }
         const response = await this.ctx.modelRegistry.complete(model, {
@@ -241,7 +249,8 @@ export class PiWorker implements Worker {
         const text = response.content.filter(c => c.type === "text").map(c => c.text).join("\n");
         const result: WorkerResponse = {
             text, stopReason: response.stopReason, model: `${response.provider}/${response.model}`,
-            settings: { requestedModel: `${model.provider}/${model.id}`, endpointOrigin: origin, reasoning, generation: g, maxOutputTokens: request.maxOutputTokens, inputEstimate, inputEstimation: "utf8-bytes-plus-256", contextWindow: Number.isFinite(contextWindow) ? contextWindow : null, localOnly: this.config.localOnly, sampling, structuredOutput: g.structuredOutput ?? "prompt" },
+            settings: { requestedModel: `${model.provider}/${model.id}`, endpointOrigin: origin, reasoning, generation: g, maxOutputTokens: request.maxOutputTokens, inputEstimate, inputEstimation: "utf8-bytes-plus-256", contextWindow: Number.isFinite(contextWindow) ? contextWindow : null, localOnly: this.config.localOnly, sampling, structuredOutput: g.structuredOutput ?? "prompt",
+                ...(repetitionDetected ? { repetitionDetected: true } : {}) },
             usage,
         };
         if (response.stopReason !== "stop") {

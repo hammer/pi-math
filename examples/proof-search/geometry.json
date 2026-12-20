@@ -1,0 +1,3 @@
+{
+  "problem": "Let d >= 1 and let S be a finite nonempty subset of Euclidean R^d, with diameter D and minimum enclosing ball radius R. Prove that R^2 <= d D^2 / (2(d+1)). For D > 0 prove that equality holds if and only if S contains the vertices of a regular d-simplex of side D. Include D = 0. Give a self-contained proof, with elementary compactness and linear algebra allowed. Prove any support or convex geometry lemma you use. Do not cite Jung's theorem."
+}

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, SectionSchema, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, formatZodError, serious, type ResearchState, type Objection, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
+import { StateSchema, ConfigSchema, StrategySchema, GateSchema, PlanSchema, sectionSchemaFor, VerificationSchema, RevisionSchema, KnowledgeSchema, captureMotivationFor, formatZodError, serious, type Section, type ResearchState, type Objection, type Config, type Knowledge, type ProofPlan, } from "./schema.ts";
 import { validatePlan, emptyProgress, frontier, reviseGraph } from "./graph.ts";
 import { StageRunner } from "./tree.ts";
 import { throwIfAborted } from "./inference.ts";
@@ -14,6 +14,12 @@ export function newResearch(problem: string, assumptions: string[] = [], config:
 }
 function sameAssumptions(actual: string[], expected: string[]): boolean {
     return JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
+}
+export function validateSection(value: Section, assumptions: string[], dependencies: string[]) {
+    if (value.usedDependencies.some(d => !dependencies.includes(d)))
+        throw new Error("Section used an undeclared dependency");
+    if (!sameAssumptions(value.assumptions, assumptions))
+        throw new Error("Section changed the hypotheses");
 }
 /** Collect every objection currently attached across strategy, gate, sections (including pending human objections), and global verification. */
 export function collectAllObjections(state: ResearchState): { location: string; objection: Objection }[] {
@@ -291,12 +297,8 @@ export class ProofEngine {
                         const candidate = await this.runner.run("section", PROMPTS.section, { ...this.context(), assigned: task,
                             dependencies: task.dependsOn.map(d => ({ task: s.plan!.sections.find(t => t.id === d), solution: s.sections[d]!.candidate })),
                             ...(progress.steering?.length ? { steering: progress.steering } : {}),
-                            priorSection: progress.candidate ?? progress.previous.at(-1) ?? null }, SectionSchema, { inheritedObjections: [...inheritedMap.values()], validate: value => {
-                                if (value.usedDependencies.some(d => !task.dependsOn.includes(d)))
-                                    throw new Error("Section used an undeclared dependency");
-                                if (!sameAssumptions(value.assumptions, s.assumptions))
-                                    throw new Error("Section changed the hypotheses");
-                            } });
+                            priorSection: progress.candidate ?? progress.previous.at(-1) ?? null }, sectionSchemaFor(s.assumptions, task.dependsOn), { inheritedObjections: [...inheritedMap.values()],
+                            validate: value => validateSection(value, s.assumptions, task.dependsOn) });
                         throwIfAborted(this.runner.broker.signal);
                         progress.candidate = candidate;
                         delete progress.pendingObjections;

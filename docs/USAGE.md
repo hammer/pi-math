@@ -126,7 +126,7 @@ For models, start with [the supplied preset examples](../examples/providers) and
 
 Use `/math discover policy symbolic` to change only discovery policy. Loading [symbolic-config.json](../examples/symbolic-config.json) preserves inference because the file omits it. Other omitted settings, including Lean, reset to defaults. A file with an `inference` block replaces the worker settings. `--replace` resets omitted inference settings too.
 
-The following file configures model-backed discovery and a compact tree.
+The following file configures model-backed discovery and a compact tree. By default each synthesis call samples independently. To give every draft a turn when enough slots are available, add `"grouping": "balanced"` inside `inference`. Each layer shuffles its drafts once using the configured seed and deals consecutive groups, wrapping around as needed. Two groups of three will see all four original drafts. A single group of three can still miss a fourth draft. This setting leaves single mode and the call count unchanged. See [proof search experiments](EVALUATION.md#compare-proof-search-strategies) for the separate selection pilot.
 
 ```json
 {
